@@ -22,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.4.4';
+const SERVICE_VERSION = '1.4.5';
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {

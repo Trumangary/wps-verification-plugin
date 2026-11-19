@@ -145,6 +145,15 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(!/label="清除高亮"/.test(RIBBON), 'ribbon.xml 仍残留旧按钮名「清除高亮」');
   console.log('PASS 1c: 清除按钮名称为「清除校对标记」');
 
+  // 1e. 六按钮统一并列格局（v1.4.5）：全部 size="large"，无分隔线
+  for (const id of btnIds) {
+    const re = new RegExp('id="' + id + '"[\\s\\S]{0,200}?size="(\\w+)"');
+    const m = RIBBON.match(re);
+    assert.ok(m && m[1] === 'large', id + ' 按钮 size 应为 large，实际: ' + (m ? m[1] : '未声明'));
+  }
+  assert.ok(!/<separator/.test(RIBBON), 'ribbon.xml 仍残留分隔线，破坏统一并列格局');
+  console.log('PASS 1e: 六按钮统一 large 并列格局，无分隔线');
+
   // 1d. 6 个图标文件均为有效 PNG 且为 32×32（v1.4.3 设计稿导入）
   for (const name of ['check', 'ai', 'format', 'clear', 'pane', 'about']) {
     const p = path.join(__dirname, '..', 'addon', 'public', 'icons', name + '.png');
