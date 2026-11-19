@@ -9,13 +9,7 @@
                   size="large"
                   image="icons/check.png"
                   onAction="OnCheckAll"
-                  supertip="校对全文标点、格式与错别字并显示高亮"/>
-          <button id="btnCheckHighlight"
-                  label="仅高亮校对"
-                  size="large"
-                  image="icons/check.png"
-                  onAction="OnCheckHighlight"
-                  supertip="只高亮问题字段、不添加批注，右侧面板同步显示问题详情"/>
+                  supertip="校对全文标点、格式与错别字，仅高亮着色（不写批注），右侧面板显示问题详情"/>
           <button id="btnCheckAI"
                   label="AI语义校对"
                   size="large"
@@ -29,10 +23,10 @@
                   onAction="OnCheckFormat"
                   supertip="检查标题/正文字体字号行距、层级标题、页码、落款、附件等会议文件格式"/>
           <button id="btnClearMarks"
-                  label="清除标记"
+                  label="清除高亮"
                   image="icons/clear.png"
                   onAction="OnClearMarks"
-                  supertip="清除本文档所有校对高亮与批注"/>
+                  supertip="清除本文档所有校对高亮（不改动文档中的批注）"/>
           <separator id="sep1"/>
           <button id="btnPane"
                   label="结果面板"

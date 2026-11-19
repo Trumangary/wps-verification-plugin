@@ -3,7 +3,7 @@
  * 目标：WPS 2019 专业增强版（11.8.6.11825）
  *
  * 暴露给 ribbon.xml onAction 的全局函数：
- *   OnCheckAll, OnCheckHighlight, OnCheckAI, OnCheckFormat, OnClearMarks, OnTogglePane, OnAbout
+ *   OnCheckAll, OnCheckAI, OnCheckFormat, OnClearMarks, OnTogglePane, OnAbout
  *
  * 【关键约束】WPS 2019 的 ribbon onAction 回调必须同步执行且不返回 Promise；
  * 回调调用栈内若出现异步/Promise 桥接异常，WPS 会捕获并弹
@@ -19,9 +19,6 @@ let pendingPayload = null;
 let lastClearInfo = null;
 let commandTimer = null;
 let currentMode = 'rules';
-// 新版批注带唯一令牌；旧版兼容匹配半角/全角冒号两种前缀
-const MARK_PREFIX = '[校对助手] 校对：';
-const LEGACY_MARKERS = ['校对:', '校对：'];
 const HL_YELLOW = 7;
 const HL_RED = 6;
 
@@ -189,10 +186,9 @@ function locateRange(d, it) {
   return best;
 }
 
-/** options.withComments=false 时只高亮、不加批注（仅高亮校对模式） */
-function applyHighlights(issues, options) {
+/** 仅按严重程度着色高亮，问题详情完整显示在右侧结果面板（不写批注） */
+function applyHighlights(issues) {
   const d = doc();
-  const withComments = !options || options.withComments !== false;
   let ok = 0, fail = 0;
   const used = {};
   for (const it of issues) {
@@ -217,14 +213,6 @@ function applyHighlights(issues, options) {
       }
       const range = d.Range(found.start, found.end);
       range.HighlightColorIndex = it.severity === 'error' ? HL_RED : HL_YELLOW;
-      if (withComments && (it.suggestion || it.message)) {
-        let body = it.message || '校对建议';
-        if (it.suggestion) body += `\n建议：${it.suggestion}`;
-        try {
-          const cmt = d.Comments.Add(range, `${MARK_PREFIX} ${body}`);
-          if (cmt) { try { cmt.ShowTip = true; } catch (e) {} }
-        } catch (e) { log('批注失败', e.message); }
-      }
       used[found.start + ':' + found.end + ':' + (it.original || '')] = true;
       ok++;
     } catch (e) {
@@ -236,45 +224,10 @@ function applyHighlights(issues, options) {
   return { ok, fail };
 }
 
-/** 判断是否为插件批注：新版唯一令牌，或旧版半角/全角“校对:”前缀。
- *  用 indexOf 而非 indexOf===0，兼容 WPS 在 Comment.Text 前附加作者名的情形。 */
-function isProofreadComment(body) {
-  const s = String(body || '');
-  if (s.indexOf('[校对助手]') >= 0) return true;
-  for (const marker of LEGACY_MARKERS) {
-    if (s.indexOf(marker) >= 0) return true;
-  }
-  return false;
-}
-
-/** 多途径读取批注文字：Comment.Text 可能在 WPS 2019 中为空或含作者前缀 */
-function readCommentText(c) {
-  let t = '';
-  try { t = c.Text || ''; } catch (e) {}
-  if (!t) { try { t = (c.Range && c.Range.Text) || ''; } catch (e) {} }
-  return String(t);
-}
-
+/** 清除全文校对高亮。整段 + 分块双保险，WPS 2019 对超长 Range 的一次性赋值可能失效。 */
 function clearMarks() {
   const d = doc();
-  let n = 0, total = 0;
   const errors = [];
-  try { total = d.Comments.Count || 0; } catch (e) { errors.push('count: ' + e.message); }
-
-  // WPS 不同版本 Comments.Item 索引基数不同（1-based 或 0-based），
-  // 从 Count+1 到 0 全量覆盖；无效索引由 try/catch 跳过。
-  try {
-    for (let i = total + 1; i >= 0; i--) {
-      let c = null;
-      try { c = d.Comments.Item(i); } catch (e) { continue; }
-      if (!c) continue;
-      if (!isProofreadComment(readCommentText(c))) continue;
-      try { c.Delete(); n++; }
-      catch (e) { errors.push('delete[' + i + ']: ' + e.message); }
-    }
-  } catch (e) { errors.push('loop: ' + e.message); }
-
-  // 高亮清零：整段 + 分块双保险。WPS 2019 对超长 Range 的一次性赋值可能失效。
   let chunks = 0;
   try { d.Content.HighlightColorIndex = 0; } catch (e) { errors.push('content: ' + e.message); }
   try {
@@ -286,31 +239,12 @@ function clearMarks() {
     }
   } catch (e) { errors.push('chunks: ' + e.message); }
 
-  lastClearInfo = { total, deleted: n, chunks, errors };
+  lastClearInfo = { chunks, errors };
   log('clearMarks', lastClearInfo);
-  return n;
+  return chunks;
 }
 
 /* ---------------------- 面板点选自动改正 ---------------------- */
-/** 删除指定区间内的插件批注，避免改正后残留旧批注 */
-function removeCommentsInRange(d, start, end) {
-  let n = 0;
-  try {
-    for (let i = d.Comments.Count + 1; i >= 0; i--) {
-      let c = null;
-      try { c = d.Comments.Item(i); } catch (e) { continue; }
-      if (!c) continue;
-      if (!isProofreadComment(readCommentText(c))) continue;
-      let cs = null, ce = null;
-      try { cs = c.Range && c.Range.Start; ce = c.Range && c.Range.End; } catch (e) {}
-      // 位置不可读时保守保留，避免误删用户批注
-      if (typeof cs !== 'number' || typeof ce !== 'number') continue;
-      if (cs >= start && ce <= end) { try { c.Delete(); n++; } catch (e) {} }
-    }
-  } catch (e) {}
-  return n;
-}
-
 /**
  * 按面板给出的索引列表自动改正文本。
  * 从后往前处理，避免前面的替换导致后面位置漂移。
@@ -330,7 +264,6 @@ function applyFixes(indices) {
       const found = locateRange(d, it);
       if (!found) { fail++; continue; }
       if ((d.Range(found.start, found.end).Text || '') !== String(it.original)) { fail++; continue; }
-      removeCommentsInRange(d, found.start, found.end);
       const range = d.Range(found.start, found.end);
       range.HighlightColorIndex = 0;
       range.Text = it.suggestion;
@@ -362,7 +295,7 @@ function handleFixCommand(cmd) {
 }
 
 /**
- * 处理忽略命令：清除指定问题的批注与高亮（不改原文），从缓存移除并刷新面板。
+ * 处理忽略命令：清除指定问题的高亮（不改原文），从缓存移除并刷新面板。
  * 指纹已由面板POST到 /api/ignored 持久化，后续校对会自动过滤同类问题。
  */
 function handleIgnoreCommand(cmd) {
@@ -377,7 +310,6 @@ function handleIgnoreCommand(cmd) {
       try {
         const found = locateRange(d, it);
         if (found) {
-          removeCommentsInRange(d, found.start, found.end);
           d.Range(found.start, found.end).HighlightColorIndex = 0;
         }
       } catch (e) { log('忽略清标记失败', idx, e.message); }
@@ -416,7 +348,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.3.1`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.0`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -486,27 +418,7 @@ async function checkAllAsync() {
     if (!data.ok) throw new Error(data.error || '服务返回错误');
     const res = applyHighlights(data.issues);
     pushToPane({ issues: data.issues, mode: 'rules', stats: res });
-    alert(`全文校对完成。\n\n检出 ${data.count} 处问题，成功标记 ${res.ok} 处${res.fail ? `，${res.fail} 处因位置漂移未标记` : ''}。\n详细列表见「结果面板」。`);
-  } catch (e) {
-    alert('校对失败：' + e.message);
-    log(e);
-  }
-}
-
-/** 仅高亮校对：与全文校对同一规则集，但不添加任何批注 */
-async function checkHighlightAsync() {
-  try {
-    if (!(await ensureService())) return;
-    const text = getDocumentText();
-    if (!text || text.length < 2) { alert('文档为空，无需校对。'); return; }
-    clearMarks();
-    const r = await httpPostJson(`${SERVICE_BASE}/api/check-text`, { text }, 60000);
-    if (r.status < 200 || r.status >= 300) throw new Error('服务返回 HTTP ' + r.status);
-    const data = parseJson(r.text);
-    if (!data.ok) throw new Error(data.error || '服务返回错误');
-    const res = applyHighlights(data.issues, { withComments: false });
-    pushToPane({ issues: data.issues, mode: 'rules', stats: res });
-    alert(`仅高亮校对完成。\n\n检出 ${data.count} 处问题，成功标记 ${res.ok} 处${res.fail ? `，${res.fail} 处因位置漂移未标记` : ''}。\n未添加批注，问题详情见右侧结果面板。`);
+    alert(`全文校对完成。\n\n检出 ${data.count} 处问题，成功高亮 ${res.ok} 处${res.fail ? `，${res.fail} 处因位置漂移未标记` : ''}。\n问题详情见右侧「结果面板」。本插件不使用批注。`);
   } catch (e) {
     alert('校对失败：' + e.message);
     log(e);
@@ -590,7 +502,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.3.1\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅，已取消每页22行）。\n新增：面板点选自动改正、仅高亮校对、忽略问题（同类自动跳过）。`);
+  alert(`WPS 校对助手 v1.4.0\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅，已取消每页22行）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */
@@ -606,7 +518,6 @@ function dispatchAsync(fn) {
   catch (e) { log('派发失败', e && e.message); }
 }
 function OnCheckAll(control) { dispatchAsync(checkAllAsync); return true; }
-function OnCheckHighlight(control) { dispatchAsync(checkHighlightAsync); return true; }
 function OnCheckAI(control) { dispatchAsync(checkAIAsync); return true; }
 function OnClearMarks(control) {
   dispatchAsync(function () {
@@ -615,7 +526,7 @@ function OnClearMarks(control) {
       // 先刷新结果面板，再弹提示；alert 是模态的，会阻塞后续脚本
       pushToPane({ issues: [], mode: 'cleared', stats: { ok: 0, fail: 0 } });
       const info = lastClearInfo || {};
-      let msg = `已清除本插件添加的 ${n} 条批注（文档批注总数 ${info.total || 0}）及全部校对高亮。`;
+      let msg = `已清除本插件添加的全部校对高亮（分块处理 ${n} 段）。本插件不使用批注，文档中其他批注未作改动。`;
       if (info.errors && info.errors.length) msg += '\n诊断：' + info.errors.slice(0, 2).join('；');
       alert(msg);
     } catch (e) { alert('清除失败：' + e.message); }
@@ -655,7 +566,6 @@ function OnAddinLoad(ribbonUI) {
 try { OnAddinLoad(); } catch (e) { log(e.message); }
 
 window.OnCheckAll = OnCheckAll;
-window.OnCheckHighlight = OnCheckHighlight;
 window.OnCheckAI = OnCheckAI;
 window.OnClearMarks = OnClearMarks;
 window.OnTogglePane = OnTogglePane;
@@ -665,4 +575,4 @@ window.OnAddinLoad = OnAddinLoad;
 window.onTaskPaneReady = onTaskPaneReady;
 
 // 供 Node harness 直接 await 异步实现（不影响 WPS 回调签名）
-window.__async = { checkAllAsync, checkHighlightAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand, handleIgnoreCommand };
+window.__async = { checkAllAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand, handleIgnoreCommand };

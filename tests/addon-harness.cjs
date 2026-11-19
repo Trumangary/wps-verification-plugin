@@ -13,7 +13,6 @@ const FORMAT_SRC = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public',
 
 // ---- 构造 WPS jsapi 桩 ----
 const highlights = [];
-const comments = [];
 let selectionHandler = null;
 
 const mockRange = (start, end) => ({
@@ -43,11 +42,6 @@ const mockDoc = {
       HighlightColorIndex: 0,
     };
   })(),
-  Comments: {
-    Count: 0,
-    Add(range, text) { const c = { range, Range: { Start: range.start, End: range.end }, Text: text, ShowTip: false, Delete() { const i = comments.indexOf(c); if (i >= 0) comments.splice(i, 1); mockDoc.Comments.Count = comments.length; } }; comments.push(c); this.Count++; return c; },
-    Item(i) { return comments[i - 1]; },
-  },
   // 按文档真实内容返回片段，让漂移校验通过
   Range(s, e) { const r = mockRange(s, e); r.text = DOC_TEXT.slice(s, e); return r; },
 };
@@ -122,7 +116,7 @@ vm.runInContext(MAIN, sandbox);
 // ---- 断言 ----
 (async () => {
   // 1. 全局回调已导出
-  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
     assert.strictEqual(typeof sandbox[fn], 'function', `缺少 ${fn}`);
   }
   console.log('PASS 1: ribbon 回调全部导出');
@@ -132,21 +126,21 @@ vm.runInContext(MAIN, sandbox);
   console.log('PASS 2: 选区变化监听已注册');
 
   // 2b. ribbon 回调不得声明为 async（WPS 2019 arguments error 防护，静态检查源码）
-  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnClearMarks', 'OnTogglePane']) {
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnClearMarks', 'OnTogglePane']) {
     const re = new RegExp('async\\s+function\\s+' + fn + '\\b');
     assert.ok(!re.test(MAIN), `${fn} 被声明为 async，会触发 WPS arguments error`);
   }
   console.log('PASS 2b: ribbon 回调均为同步、非 async');
 
   // 2c. 回调不得直接调用异步实现（必须经 setTimeout 派移出调用栈）
-  const cbBodies = ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnTogglePane', 'OnClearMarks']
+  const cbBodies = ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnTogglePane', 'OnClearMarks']
     .map(fn => { const m = MAIN.match(new RegExp('function\\s+' + fn + '\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)\\n\\}')); return m ? m[1] : ''; });
   assert.ok(cbBodies.every(b => b.indexOf('dispatchAsync') >= 0), '回调未通过 dispatchAsync 派发');
   assert.ok(!/fetch\s*\(|AbortController/.test(MAIN), 'main.js 仍在使用 fetch/AbortController');
   console.log('PASS 2c: 回调经 dispatchAsync 派发，且不再使用 fetch/AbortController');
 
   // 2d. WPS 2019 ribbon 硬约束：onAction 必须接收 control 且同步 return true
-  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
     const re = new RegExp('function\\s+' + fn + '\\s*\\(\\s*control\\s*\\)[\\s\\S]*?\\n\\}');
     const m = MAIN.match(re);
     assert.ok(m, `${fn} 未接收 control 参数`);
@@ -160,12 +154,11 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(alertMsg.includes('检出 2 处'), '校对结果提示异常: ' + alertMsg);
   console.log('PASS 3: 全文校对流程完成 -', alertMsg.split('\n')[0]);
 
-  // 4. 高亮与批注已生成
+  // 4. 高亮已生成（不写批注）
   assert.strictEqual(highlights.length, 2, '高亮数应为 2，实际 ' + highlights.length);
-  assert.strictEqual(comments.length, 2, '批注数应为 2，实际 ' + comments.length);
   assert.strictEqual(highlights[1].color, 6, 'error 应为红色 wdRed=6');
   assert.strictEqual(highlights[0].color, 7, 'warning 应为黄色 wdYellow=7');
-  console.log('PASS 4: 高亮 2 处（红1/黄1）、批注 2 条');
+  console.log('PASS 4: 高亮 2 处（红1/黄1）、无批注');
 
   // 5. 结果已推送任务窗格
   const resultPost = posted.find(p => p[0] && p[0].type === 'PROOFREAD_RESULT');
@@ -190,12 +183,11 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(alertMsg.includes('格式规范检查完成'), '格式检查提示异常: ' + alertMsg);
   console.log('PASS 8: 格式规范检查回调正常');
 
-  // 9. 仅高亮校对：不添加任何批注，但仍高亮并推送结果
-  await sandbox.__async.checkHighlightAsync();
-  assert.strictEqual(comments.length, 0, '仅高亮模式不应添加批注');
-  assert.ok(highlights.length > 0, '仅高亮模式应保留高亮');
-  assert.ok(alertMsg.includes('仅高亮校对完成'), '仅高亮提示异常: ' + alertMsg);
-  console.log('PASS 9: 仅高亮校对 — 高亮 ' + highlights.length + ' 处、批注 0 条');
+  // 9. 批注功能已移除：源码不得出现任何 WPS 批注 API 或批注常量
+  assert.ok(!/Comments\.(Add|Item)|d\.Comments|\.ShowTip|MARK_PREFIX|isProofreadComment|removeCommentsInRange/.test(MAIN), 'main.js 仍残留批注 API');
+  assert.ok(!('OnCheckHighlight' in sandbox), '不应再导出 OnCheckHighlight');
+  assert.ok(!sandbox.__async.checkHighlightAsync, '不应再导出 checkHighlightAsync');
+  console.log('PASS 9: 批注功能已彻底移除（无批注 API、无仅高亮按钮）');
 
   // 10. 面板点选自动改正：applyFixes 按索引执行替换
   await sandbox.__async.checkAllAsync();
@@ -212,15 +204,13 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(lastPost && lastPost[0].payload.stats && lastPost[0].payload.stats.fixed, '改正后应推送 fixed 标记');
   console.log('PASS 11: 修正命令处理后结果面板已刷新');
 
-  // 12. 忽略命令：清除标记、保留原文、从列表移除、标记 ignored
+  // 12. 忽略命令：清除高亮、保留原文、从列表移除、标记 ignored
   await sandbox.__async.checkAllAsync();
   const beforeText = mockDoc.Content.Text;
   const beforeHl = highlights.length;
-  const beforeCm = comments.length;
   sandbox.__async.handleIgnoreCommand({ action: 'ignore', indices: [0] });
   assert.strictEqual(mockDoc.Content.Text, beforeText, '忽略不应修改原文');
   assert.ok(highlights.length < beforeHl, '忽略应清除对应高亮');
-  assert.ok(comments.length < beforeCm, '忽略应删除对应批注');
   const ignorePost = posted.filter(p => p[0] && p[0].type === 'PROOFREAD_RESULT').pop();
   assert.ok(ignorePost && ignorePost[0].payload.stats && ignorePost[0].payload.stats.ignored, '忽略后应推送 ignored 标记');
   assert.strictEqual(ignorePost[0].payload.issues.length, 1, '忽略后剩余 1 项');
