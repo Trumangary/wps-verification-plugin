@@ -22,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.4.9';
+const SERVICE_VERSION = '1.5.0';
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {
@@ -57,7 +57,6 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_CONFIG = {
   port: 36666,
   host: '127.0.0.1',
-  idleTimeoutMinutes: 30,
   ai: {
     enabled: false,
     apiKey: '',
@@ -120,7 +119,6 @@ function filterIgnored(issues) {
   return (issues || []).filter(it => !set.has(makeFingerprint(it)));
 }
 
-let lastActivity = Date.now();
 // 最近一次校对结果（供任务窗格在 postMessage 失效时轮询兜底）
 let lastResult = null;
 // AI 校对进度（前端轮询展示，证明任务未卡死）
@@ -185,7 +183,6 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${config.host}:${config.port}`);
   const p = url.pathname;
-  lastActivity = Date.now();
   // 轮询/数据同步端点不打印，避免刷屏淹没 AI 状态；其余请求照常记录
   //   GET /api/command(0.6s) /api/ai/status(0.7s) /api/last-result(1.5s) /api/ignored(5s) 与 POST /api/set-result 均为高频轮询
   const isPoll = (req.method === 'GET' && (p === '/api/command' || p === '/api/ai/status' || p === '/api/last-result' || p === '/api/ignored'))
@@ -394,19 +391,57 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// 空闲超时自动退出（默认 30 分钟），释放内存
-if (config.idleTimeoutMinutes > 0) {
-  const timer = setInterval(() => {
-    const idleMs = Date.now() - lastActivity;
-    if (idleMs > config.idleTimeoutMinutes * 60 * 1000) {
-      console.log(`[server] 空闲超过 ${config.idleTimeoutMinutes} 分钟，自动退出（本窗口 5 秒后关闭）`);
-      clearInterval(timer);
-      server.close(() => {});
-      // 延迟 5 秒退出，让控制台提示可读；不依赖 close 回调（keep-alive 连接可能拖延）
-      setTimeout(() => process.exit(0), 5000);
+/* ---------------- 生命周期绑定 WPS（随 Word 启停） ----------------
+ * 服务随 Word(wps.exe) 存活：wps.exe 消失 → 自动退出（窗口随 Word 关闭）。
+ * 若自动退出失效，1 分钟后强制 process.exit；宿主 host.js 也有同样的强杀兜底。
+ * 启动后 10 分钟仍未见到 WPS → 视为误启动，自动退出。 */
+const { execFile } = require('child_process');
+
+/** 解析 tasklist /FI "IMAGENAME eq wps.exe" /NH 输出，判断 wps.exe 是否在运行 */
+function isWpsRunningFromTasklist(out) {
+  return /wps\.exe/i.test(String(out || ''));
+}
+
+function startWpsLifecycle(opts) {
+  const check = opts.check;                 // () => Promise<boolean>，true 表示 wps.exe 在运行
+  const onExit = opts.onExit;               // (reason) => void，触发自动退出
+  const intervalMs = opts.intervalMs || 2000;
+  const goneGraceMs = opts.goneGraceMs || 5000;
+  const neverSeenExitMs = opts.neverSeenExitMs || 10 * 60 * 1000;
+  const startedAt = Date.now();
+  let seen = false;
+  let goneSince = 0;
+  let exited = false;
+  const timer = setInterval(async () => {
+    if (exited) return;
+    let running = false;
+    try { running = await check(); } catch (e) { running = false; }
+    if (running) { seen = true; goneSince = 0; return; }
+    if (!seen) {
+      if (Date.now() - startedAt > neverSeenExitMs) { exited = true; onExit('启动后 10 分钟未检测到 WPS'); }
+      return;
     }
-  }, 60 * 1000);
-  timer.unref();
+    if (!goneSince) goneSince = Date.now();
+    if (Date.now() - goneSince >= goneGraceMs) { exited = true; onExit('WPS 已关闭'); }
+  }, intervalMs);
+  if (timer.unref) timer.unref();
+  return timer;
+}
+
+if (require.main === module) {
+  startWpsLifecycle({
+    check: () => new Promise((resolve) => {
+      execFile('tasklist', ['/FI', 'IMAGENAME eq wps.exe', '/NH'], { windowsHide: true }, (err, out) => resolve(isWpsRunningFromTasklist(err ? '' : out)));
+    }),
+    onExit: (reason) => {
+      console.log(`[server] ${reason}，服务自动退出（本窗口 5 秒后关闭；若退出失效，60 秒后强制关闭）`);
+      server.close(() => {});
+      // 延迟 5 秒退出让提示可读；不依赖 close 回调（keep-alive 连接可能拖延）
+      setTimeout(() => process.exit(0), 5000);
+      // 关闭失效兜底：延迟一分钟强制退出
+      setTimeout(() => process.exit(0), 60000);
+    },
+  });
 }
 
 if (require.main === module) {
@@ -415,7 +450,8 @@ if (require.main === module) {
     const keyCount = [config.ai.apiKey, ...(Array.isArray(config.ai.apiKeys) ? config.ai.apiKeys : [])]
       .filter((k, i, arr) => typeof k === 'string' && k.trim() && arr.indexOf(k) === i).length;
     console.log(`AI 补位: ${config.ai.enabled && keyCount ? `已配置（${keyCount} 个 Key，模型 ${FIXED_MODEL}）` : '未启用'}`);
+    console.log('生命周期：随 Word 启停（wps.exe 关闭后自动退出，失效 1 分钟强制关闭）');
   });
 }
 
-module.exports = { server, config, handleCheck, textToParsed };
+module.exports = { server, config, handleCheck, textToParsed, isWpsRunningFromTasklist, startWpsLifecycle };

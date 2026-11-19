@@ -22,28 +22,10 @@ exit /b 1
 echo [环境] Node: %NODE%
 echo.
 
-echo [1/2] 启动本地校验服务（新开可见控制台窗口，旧实例一律先停止）...
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":36666" ^| findstr "LISTENING"') do taskkill /f /pid %%P >nul 2>&1
-timeout /t 1 /nobreak >nul
-:startsvc
-set "HTTP_PROXY="
-set "HTTPS_PROXY="
-set "http_proxy="
-set "https_proxy="
-set "ALL_PROXY="
-set "all_proxy="
-start "WPS校对服务" "%NODE%" "%CD%\local-service\server.js"
-set /a N=0
-:waitloop
-timeout /t 1 /nobreak >nul
-netstat -ano | findstr ":36666" | findstr "LISTENING" >nul 2>&1
-if not errorlevel 1 goto svcok
-set /a N=%N%+1
-if %N% LSS 20 goto waitloop
-:svcok
-echo       服务就绪。
-curl -s http://127.0.0.1:36666/ping
-echo.
+echo [1/2] 注册并启动「随 Word 启停」宿主...
+"%NODE%" "%CD%\deploy\register-host.js" --now
+echo       完成：打开 Word 自动启动服务（弹出状态窗口，显示后台 AI 状态）；
+echo       关闭 Word 服务自动退出；若自动退出失效，宿主 1 分钟后强制关闭。
 echo.
 
 echo [2/2] 即将重启 WPS 以加载校对助手选项卡。
@@ -76,9 +58,28 @@ echo        若未出现，请关闭文档后再次重开一次。
 goto finish
 :skiprestart
 echo.
-echo 已跳过重启。服务已在后台运行，你可手动关闭并重新打开 WPS。
-echo 完成后功能区应出现「校对助手」选项卡。
+echo 已跳过重启。服务随 Word 自动启停，直接打开 Word 文档即可使用。
 :finish
+echo.
+tasklist /FI "IMAGENAME eq wps.exe" /NH 2>nul | findstr "wps.exe" >nul 2>&1
+if errorlevel 1 goto nowps
+set /a N=0
+:waitloop
+timeout /t 1 /nobreak >nul
+netstat -ano | findstr ":36666" | findstr "LISTENING" >nul 2>&1
+if not errorlevel 1 goto svcok
+set /a N=%N%+1
+if %N% LSS 20 goto waitloop
+echo       服务暂未就绪。打开 Word 文档时会自动启动（弹出状态窗口）。
+goto finish2
+:svcok
+echo       服务就绪：
+curl -s http://127.0.0.1:36666/ping
+echo.
+goto finish2
+:nowps
+echo       WPS 未运行。服务将在打开 Word 时自动启动（弹出「WPS校对服务」状态窗口）。
+:finish2
 echo.
 pause
 exit /b 0
