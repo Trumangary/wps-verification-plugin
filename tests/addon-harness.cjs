@@ -122,13 +122,17 @@ vm.runInContext(MAIN, sandbox);
   }
   console.log('PASS 1: ribbon 回调全部导出');
 
-  // 1b. 按钮图标：ribbon.xml 必须用 getImage（WPS 2019 不认 image 属性），各按钮返回专属 URL
+  // 1b. 按钮图标：ribbon.xml 必须用 getImage（WPS 2019 不认 image 属性）；
+  //     GetImage 必须返回**相对路径**（绝对 URL 会被 WPS 拼成非法地址 → 「?」占位）
   assert.ok(!/\bimage\s*=/.test(RIBBON), 'ribbon.xml 仍在用 WPS 不识别的 image 属性');
   const btnIds = ['btnCheckAll', 'btnCheckAI', 'btnCheckFormat', 'btnClearMarks', 'btnPane', 'btnAbout'];
   for (const id of btnIds) {
     assert.ok(RIBBON.indexOf('id="' + id + '"') >= 0, 'ribbon.xml 缺少按钮 ' + id);
     const url = sandbox.GetImage({ Id: id });
-    assert.ok(/^http:\/\/127\.0\.0\.1:36666\/icons\/.+\.png/.test(url), id + ' 图标 URL 异常: ' + url);
+    assert.ok(/^icons\/[a-z]+\.png$/.test(url), id + ' 图标取值必须为相对路径 icons/x.png，实际: ' + url);
+    assert.ok(!/^(https?|file|data):/i.test(url), id + ' 不得返回绝对 URL / file URI / data URI');
+    assert.ok(url.indexOf('?') < 0, id + ' 图标路径不应带查询串');
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'addon', 'public', url)), id + ' 图标文件不存在: ' + url);
   }
   // 每个按钮图标文件名互不相同（各有专属图标）
   const iconUrls = btnIds.map(id => sandbox.GetImage({ Id: id }));

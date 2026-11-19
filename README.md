@@ -79,7 +79,7 @@ wps-proofreader/
 
 ## 四、使用
 
-> **按钮图标（v1.4.3）**：每个功能按钮均有专属图标——全文校对（放大镜+勾）、AI语义校对（机器人）、格式规范检查（标尺）、清除校对标记（橡皮擦）、结果面板（分栏窗口）、关于（信息 i）。图标为设计稿（蓝色线性风格，32×32 RGBA PNG）：源图归档于 `deploy/icon-src/`，由 `deploy/import-icons.py` 导入（自动裁除透明边距并居中），输出至 `addon/public/icons/`；`deploy/gen-icons.js` 自 v1.4.3 起停用，请勿运行以免覆盖设计稿图标。图标通过 ribbon.xml 的 `getImage="GetImage"` 回调返回绝对 URL 加载。**WPS 2019 jsapi 不识别 `<button image="...">` 属性**，故必须用回调；改过图标后须完全退出 WPS 再重启（WPS 会缓存 ribbon 与脚本，index.html 的 `?v=` 版本号用于破缓存）。
+> **按钮图标（v1.4.3 引入设计稿，v1.4.4 修复取图方式）**：每个功能按钮均有专属图标——全文校对（放大镜+勾）、AI语义校对（机器人）、格式规范检查（标尺）、清除校对标记（橡皮擦）、结果面板（分栏窗口）、关于（信息 i）。图标为设计稿（蓝色线性风格，32×32 RGBA PNG）：源图归档于 `deploy/icon-src/`，由 `deploy/import-icons.py` 导入（自动裁除透明边距并居中），输出至 `addon/public/icons/`；`deploy/gen-icons.js` 自 v1.4.3 起停用，请勿运行以免覆盖设计稿图标。图标通过 ribbon.xml 的 `getImage="GetImage"` 回调返回**相对路径**（如 `icons/check.png`，解析根为 jsplugins.xml 的 url）加载。**WPS 2019 jsapi 不识别 `<button image="...">` 属性**，必须用回调；且返回值**不能是绝对 URL / file URI / data URI**——WPS 会把它当相对路径拼接请求（实测产生 `GET /http://127.0.0.1:36666/icons/ai.png` 这种畸形地址），加载失败即显示「?」占位图（见排错表）。改过图标后须完全退出 WPS 再重启（WPS 会缓存 ribbon 与脚本，index.html 的 `?v=` 版本号用于破缓存）。
 
 | 按钮 | 功能 |
 |---|---|
@@ -159,10 +159,11 @@ node tests/install-check.js       # 安装幂等性/共存验证
 
 | 现象 | 原因与处理 |
 |---|---|
-| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.4.3`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
+| **按钮图标显示为「?」占位符**（本机已遇） | WPS 2019 的 `getImage` 返回值会被当作**相对加载项根 URL 的路径**拼接请求，不支持绝对 URL / file URI / base64 data URI：实测绝对 URL `http://127.0.0.1:36666/icons/ai.png` 产生畸形请求 `GET /http://127.0.0.1:36666/icons/ai.png`（404 → 占位图），base64 则完全不请求。修复：`GetImage` 只返回纯相对路径（`icons/check.png`），且不带查询串。服务日志（`[req] GET ...`）可直接判定 WPS 实际请求了什么。 |
+| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.4.4`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
 | **全文校对提示检出 N 处但结果面板仍为 0**（本机已遇） | 任务窗格 `postMessage` 在 WPS 2019 中可能不可达。已增加服务端兜底通道：`/api/set-result` + `/api/last-result`，窗格每 1.5 秒轮询；同时窗格就绪后主动回呼补发。 |
 | **高亮提示“因位置漂移未标记”**（本机已遇） | `Content.Text` 下标与 `Range` 位置口径不一致。已改为按「原文 + 前后文锚点」在文档中分段扫描定位，不再只依赖 ±2 位偏移。 |
-| **改了代码但点击按钮仍是旧行为** | 旧服务仍占用 36666 且被启动脚本直接复用。`一键启动.cmd` 已增加版本号检测（当前 `1.4.3`），发现旧版本自动结束并重启服务。 |
+| **改了代码但点击按钮仍是旧行为** | 旧服务仍占用 36666 且被启动脚本直接复用。`一键启动.cmd` 已增加版本号检测（当前 `1.4.4`），发现旧版本自动结束并重启服务。 |
 | **双击 `.cmd` 中文乱码 / 窗口一闪而过**（本机已遇） | UTF-8+LF 写的批处理须用 **GBK+CRLF**（`chcp 936`），且标签须在顶层、不用括号块+延迟展开。已修复。 |
 | **双击 `.js` 报 `800A03EA JavaScript 编译错误`**（本机已遇） | `.js` 被 Windows Script Host 用 JScript 打开所致。一律**双击 `.cmd`**（`一键启动.cmd` / `诊断加载.cmd`），不要双击 `.js`。`.js` 只能在命令行用 node 执行。 |
 | **服务起不来 / 选项卡始终不显示**（本机已遇） | 本机 node **不在持久 PATH**，旧启动脚本用裸 `node` 命令失败。已修复为绝对路径定位。请用根目录 `一键启动.cmd`，内部已内置 node 绝对路径 + 目录扫描兜底。 |

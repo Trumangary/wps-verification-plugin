@@ -6,6 +6,9 @@
  * 由 `deploy/import-icons.py` 从 `deploy/icon-src/` 导入生成。
  * **请勿运行本脚本**：它会用程序化图形覆盖 addon/public/icons 下的设计稿图标。
  * 保留本文件仅作历史参考与无依赖兜底方案。
+ *
+ * 【重要 · v1.4.4 实测】GetImage 必须返回相对路径（如 icons/check.png），
+ * 绝对 URL / file URI / data URI 均会被 WPS 2019 当作相对路径拼接而加载失败。
  */
 const fs = require('fs');
 const zlib = require('zlib');
