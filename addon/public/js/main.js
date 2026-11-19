@@ -275,7 +275,7 @@ const CM_TO_PT_FIX = 28.3465;
 /**
  * 执行单条格式自动调整（fix 描述符由 format-check.js 提供）。
  * kind: para（字体/字号/对齐/行距/首行缩进）、margin（页边距）、
- *       footer（页脚"-1-"页码域）、insertParaBefore（段落前插空行）
+ *       insertParaBefore（段落前插空行）
  */
 function applyFormatFix(d, it) {
   const fix = it && it.fix;
@@ -309,21 +309,6 @@ function applyFormatFix(d, it) {
     if (!ps) { try { ps = d.Sections.Item(1).PageSetup; } catch (e) {} }
     if (!ps) throw new Error('PageSetup 不可用');
     ps[fix.key] = Number(fix.cm) * CM_TO_PT_FIX;
-    return;
-  }
-  if (fix.kind === 'footer') {
-    const sec = d.Sections.Item(1);
-    const footer = sec.Footers.Item(1);
-    const fr = footer.Range;
-    fr.Text = '-1-';
-    try { fr.ParagraphFormat.Alignment = 1; } catch (e) {}
-    // 尝试把中间的 "1" 升级为 PAGE 域（多页文档自动编号）；失败则保留 "-1-" 文本
-    try {
-      const one = footer.Range;
-      one.Start = one.Start + 1;
-      one.End = one.End - 1;
-      one.Fields.Add(one, 33); // wdFieldPage = 33
-    } catch (e) { log('页码域降级为文本', e.message); }
     return;
   }
   if (fix.kind === 'insertParaBefore') {
@@ -464,7 +449,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.7`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.8`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -618,7 +603,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.4.7\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查（正文固定行距28-32磅；页边距上3.5/下3/左右2.5cm）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.7：格式类问题支持自动调整（字体/字号/对齐/行距/页边距/页码/插空行），落款与成文时间仍需手动。`);
+  alert(`WPS 校对助手 v1.4.8\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅；页边距上3.5/下3/左右2.5cm；页码问题已忽略）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.8：页码问题不再检查与提示。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */

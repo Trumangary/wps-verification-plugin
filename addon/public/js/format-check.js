@@ -5,7 +5,6 @@
  *   正文：与标题空一行，3号仿宋，固定行距28-32磅
  *   一级标题：一、二、三……，3号黑体
  *   二级及以下：（一）/1、/(1)，3号楷体
- *   页码：页脚居中 "-1-"
  *   页边距：上3.5cm 下3cm 左右2.5cm
  *   落款：行文机关全称/简称 + 右下角阿拉伯数字成文时间
  *   附件：正文后注明顺序和名称；附件首页左上角"附件1"（3号楷体）
@@ -34,7 +33,6 @@
    * fix 描述符（供 main.js applyFormatFix 自动调整）：
    *   { kind:'para', font?, size?, align?, lineRule?, lineSpacing?, firstLineIndent? } 段落样式
    *   { kind:'margin', key, cm }                                  页边距
-   *   { kind:'footer' }                                           页脚"-1-"页码
    *   { kind:'insertParaBefore' }                                 在目标段落前插空行
    * 落款/成文时间内容需人工确定，不提供 fix。
    */
@@ -275,21 +273,6 @@
     }
   }
 
-  function checkFooter(doc, issues) {
-    try {
-      if (!doc.Sections || !doc.Sections.Count) return;
-      var sec = doc.Sections.Item(1);
-      if (!sec || !sec.Footers || !sec.Footers.Count) return;
-      var footer = sec.Footers.Item(1);
-      var txt = footer.Range && footer.Range.Text || '';
-      if (!/[-—–]\s*\d+\s*[-—–]/.test(String(txt))) {
-        issues.push(issue('FMT_PAGE_NUMBER', 'warning', '页脚居中应插入"-1-"字样页码',
-          null, 0, 0, '页脚内容：' + cleanText(txt),
-          { kind: 'footer' }, '页脚居中插入"-1-"页码（自动编号）'));
-      }
-    } catch (e) {}
-  }
-
   function checkSignature(paras, issues) {
     var tail = [];
     for (var i = paras.length - 1; i >= 0 && tail.length < 5; i--) {
@@ -355,7 +338,6 @@
       checkBody(paras, issues);
       checkHeadings(paras, issues);
       checkMargins(doc, issues);
-      checkFooter(doc, issues);
       checkSignature(paras, issues);
       checkAttachments(paras, issues);
     } finally {

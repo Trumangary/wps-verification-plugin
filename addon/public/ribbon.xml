@@ -21,7 +21,7 @@
                   size="large"
                   getImage="GetImage"
                   onAction="OnCheckFormat"
-                  supertip="检查标题/正文字体字号行距、层级标题、页码、落款、附件等会议文件格式"/>
+                  supertip="检查标题/正文字体字号行距、层级标题、页边距、落款、附件等会议文件格式"/>
           <button id="btnClearMarks"
                   label="清除校对标记"
                   size="large"

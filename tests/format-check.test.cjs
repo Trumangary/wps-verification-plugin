@@ -75,10 +75,11 @@ paras = [
 issues = check(makeDoc(paras, '', 0));
 const codes = issues.map(x => x.code);
 for (const c of ['FMT_TITLE_FONT', 'FMT_TITLE_SIZE', 'FMT_TITLE_ALIGN', 'FMT_TITLE_SPACING', 'FMT_TITLE_BLANK_LINE',
-                 'FMT_BODY_FONT', 'FMT_BODY_SIZE', 'FMT_BODY_SPACING', 'FMT_PAGE_NUMBER']) {
+                 'FMT_BODY_FONT', 'FMT_BODY_SIZE', 'FMT_BODY_SPACING']) {
   assert.ok(codes.includes(c), '缺少检查项 ' + c);
 }
-console.log('PASS 3: 标题/正文/页码错误均能检出（共 ' + codes.length + ' 项）');
+assert.ok(!codes.includes('FMT_PAGE_NUMBER'), '页码检查应已忽略');
+console.log('PASS 3: 标题/正文错误均能检出，页码问题已忽略（共 ' + codes.length + ' 项）');
 
 // 场景3：层级标题字体错误
 paras = [
@@ -181,7 +182,7 @@ paras = [
   para({ text: '附件1\r', font: '宋体', size: 14, indent: 200 }),                           // 附件三项
 ];
 issues = check(makeDoc(paras, '', 0, marginsOf(2.5, 3, 2.5, 2.5)));
-assert.strictEqual(issues.length, 16, '场景问题数应为 16，实际 ' + issues.length + '：' + issues.map(x => x.code).join(','));
+assert.strictEqual(issues.length, 15, '场景问题数应为 15，实际 ' + issues.length + '：' + issues.map(x => x.code).join(','));
 const MANUAL = ['FMT_SIGNATURE', 'FMT_DATE']; // 落款内容需人工确定
 for (const it of issues) {
   if (MANUAL.indexOf(it.code) >= 0) {
@@ -207,10 +208,9 @@ assert.strictEqual(byCode.FMT_H1_FONT.fix.font, '黑体');
 assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.kind, 'margin');
 assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.key, 'TopMargin');
 assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.cm, 3.5);
-assert.strictEqual(byCode.FMT_PAGE_NUMBER.fix.kind, 'footer');
 assert.strictEqual(byCode.FMT_ATTACH_FONT.fix.kind, 'para');
 assert.strictEqual(byCode.FMT_ATTACH_SIZE.fix.size, 16);
 assert.strictEqual(byCode.FMT_ATTACH_INDENT.fix.firstLineIndent, 0);
-console.log('PASS 9: 自动调整描述符完整（16 项中 15 项可自动调整，落款/成文时间留手动）');
+console.log('PASS 9: 自动调整描述符完整（15 项中 14 项可自动调整，落款/成文时间留手动）');
 
 console.log('\n全部 9 项格式检查断言通过。');

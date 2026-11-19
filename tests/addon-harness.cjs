@@ -281,20 +281,12 @@ vm.runInContext(MAIN, sandbox);
   ];
   mockDoc.Paragraphs = { Count: fmtParas.length, Item: (i) => fmtParas[i - 1] };
   mockDoc.PageSetup = { TopMargin: 50, BottomMargin: 50, LeftMargin: 50, RightMargin: 50 };
-  const footerRange = {
-    _text: '（空）', Start: 0, End: 3,
-    ParagraphFormat: { Alignment: -1 },
-    Fields: { Add(r, t) { footerRange.fieldType = t; } },
-  };
-  Object.defineProperty(footerRange, 'Text', {
-    get() { return this._text; },
-    set(v) { this._text = String(v); this.Start = 0; this.End = this._text.length; },
-  });
-  mockDoc.Sections = { Count: 1, Item: () => ({ Footers: { Count: 1, Item: () => ({ Range: footerRange }) } }) };
+  mockDoc.Sections = { Count: 1, Item: () => ({ Footers: { Count: 1, Item: () => ({ Range: { Text: '' } }) } }) };
   assert.strictEqual(sandbox.OnCheckFormat({ Id: 'btnCheckFormat' }), true);
   const fmtPost = posted.filter(p => p[0] && p[0].type === 'PROOFREAD_RESULT').pop();
   const fmtIssues = fmtPost[0].payload.issues;
-  assert.strictEqual(fmtIssues.length, 16, '格式问题应为 16 项，实际 ' + fmtIssues.length);
+  assert.strictEqual(fmtIssues.length, 15, '格式问题应为 15 项，实际 ' + fmtIssues.length);
+  assert.ok(!fmtIssues.some(x => x.code === 'FMT_PAGE_NUMBER'), '页码问题应已忽略');
   for (const it of fmtIssues) {
     if (it.code === 'FMT_SIGNATURE' || it.code === 'FMT_DATE') {
       assert.strictEqual(it.fix, null, it.code + ' 不应提供自动调整');
@@ -303,7 +295,7 @@ vm.runInContext(MAIN, sandbox);
     }
   }
   const res13 = sandbox.__async.applyFixes(fmtIssues.map((_, i) => i));
-  assert.strictEqual(res13.ok, 15, '应自动调整 15 项，实际 ' + JSON.stringify(res13));
+  assert.strictEqual(res13.ok, 14, '应自动调整 14 项，实际 ' + JSON.stringify(res13));
   assert.strictEqual(res13.fail, 1, '落款类应为唯一手动项');
   // 段落样式已修改
   assert.strictEqual(fmtParas[0].Range.Font.NameFarEast, '方正小标宋简体', '标题字体未改');
@@ -318,13 +310,9 @@ vm.runInContext(MAIN, sandbox);
   // 页边距已修改（cm→pt）
   assert.ok(Math.abs(mockDoc.PageSetup.TopMargin - 3.5 * 28.3465) < 0.01, '上边距未改: ' + mockDoc.PageSetup.TopMargin);
   assert.ok(Math.abs(mockDoc.PageSetup.LeftMargin - 2.5 * 28.3465) < 0.01, '左边距未改: ' + mockDoc.PageSetup.LeftMargin);
-  // 页脚已修改
-  assert.strictEqual(footerRange._text, '-1-', '页脚未改为-1-: ' + footerRange._text);
-  assert.strictEqual(footerRange.ParagraphFormat.Alignment, 1, '页脚未居中');
-  assert.strictEqual(footerRange.fieldType, 33, '未升级为 PAGE 域');
   // 插空行已执行
   assert.ok(fmtLog.indexOf('insertParaBefore') >= 0, '未插入空行');
-  console.log('PASS 13: 格式自动调整 — 段落样式/页边距/页码/插空行生效，落款类留手动');
+  console.log('PASS 13: 格式自动调整 — 段落样式/页边距/插空行生效，落款类留手动，页码已忽略');
 
   console.log('\n全部 13 项断言通过。');
 })().catch(e => { console.error('FAIL:', e.message); process.exit(1); });
