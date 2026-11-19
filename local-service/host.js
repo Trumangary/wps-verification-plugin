@@ -45,7 +45,48 @@ function log(msg) {
   } catch (e) { /* 日志失败不影响主逻辑 */ }
 }
 
-/* ---------------- 检测 ---------------- */
+/* ---------------- 加载项注册自愈 ----------------
+ * WPS 每次启动会把加载项清单（jsplugins.xml）回写到
+ * %APPDATA%\kingsoft\wps\jsaddons\jsplugins.xml，并优先读取该本地副本。
+ * 该文件一旦被改坏（缺条目、url 错、被实验覆盖），WPS 就再也加载不到选项卡。
+ * 宿主在启动与拉起服务时校验并修复，保证注册始终指向本地服务。 */
+const REG_FILE = path.join(
+  process.env.APPDATA || path.join(require('os').homedir(), 'AppData', 'Roaming'),
+  'kingsoft', 'wps', 'jsaddons', 'jsplugins.xml'
+);
+const OUR_URL = `http://127.0.0.1:${PORT}/`;
+
+function ensureRegistration() {
+  try {
+    const entry = `  <jspluginonline name="wps-proofreader" type="wps" url="${OUR_URL}" debug="code" customDomain=""/>`;
+    let xml = '';
+    try { xml = fs.readFileSync(REG_FILE, 'utf8'); } catch (e) { xml = ''; }
+
+    // 已含正确条目 → 无需处理
+    if (/wps-proofreader/.test(xml) && xml.includes(OUR_URL)) return true;
+
+    if (!/<jsplugins[\s>]/.test(xml)) {
+      xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<jsplugins>\n</jsplugins>\n';
+    }
+    // 移除同名旧条目（可能指向错误 url 或 file://）
+    xml = xml.replace(/[ \t]*<jsplugin(?:online)?\s+name="wps-proofreader"[\s\S]*?\/>\s*\r?\n?/g, '');
+    xml = xml.replace(/<\/jsplugins>/, `${entry}\n</jsplugins>`);
+
+    fs.mkdirSync(path.dirname(REG_FILE), { recursive: true });
+    if (xml !== '' && fs.existsSync(REG_FILE)) {
+      try { fs.writeFileSync(REG_FILE + '.bak-host', fs.readFileSync(REG_FILE)); } catch (e) {}
+    }
+    fs.writeFileSync(REG_FILE, xml, 'utf8');
+    log('已修复加载项注册文件（%APPDATA%\\kingsoft\\wps\\jsaddons\\jsplugins.xml）');
+    return true;
+  } catch (e) {
+    log('修复加载项注册失败: ' + e.message);
+    return false;
+  }
+}
+
+
+/* ---------------- 进程检测 ---------------- */
 function isWpsRunning() {
   return new Promise((resolve) => {
     execFile('tasklist', ['/FI', 'IMAGENAME eq wps.exe', '/NH'], { windowsHide: true }, (err, out) => {
@@ -75,6 +116,7 @@ function getServicePid() {
  * 服务的状态与 AI 进度写入 local-service/service.log。
  */
 function spawnService() {
+  ensureRegistration();
   const env = { ...process.env };
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy']) delete env[k];
   try {
@@ -143,5 +185,7 @@ async function tick() {
 }
 
 log(`宿主已启动（${EXIT_WITH_WORD ? '随 Word 启停' : '常驻：保持服务在线'}）`);
+ensureRegistration(); // 每次启动先自愈注册文件，避免 WPS 读到损坏的清单
 setInterval(tick, 1000);
+setInterval(ensureRegistration, 5 * 60 * 1000); // 周期性自愈（开销极小）
 tick();

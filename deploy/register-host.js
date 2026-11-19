@@ -77,9 +77,24 @@ function register() {
     ['③ Run 键', method3RunKey],
   ];
   const done = [];
+  const failed = [];
   for (const [name, fn] of methods) {
-    try { done.push(name + ' ' + fn()); } catch (e) { console.log('[跳过] ' + name + ': ' + e.message.split('\n')[0]); }
+    try { done.push(name + ' ' + fn()); } catch (e) { failed.push(name + ': ' + e.message.split('\n')[0]); console.log('[跳过] ' + name + ': ' + e.message.split('\n')[0]); }
   }
+  // 写入状态文件，供「查看后台状态.cmd」显示（自启是否真的注册成功）
+  try {
+    fs.writeFileSync(
+      path.join(PROJ, 'local-service', 'autostart.txt'),
+      [
+        '时间：' + new Date().toLocaleString(),
+        '结果：' + (done.length ? '已注册开机自启' : '未注册（全部方式被拦截）'),
+        ...done.map((d) => '成功 ' + d),
+        ...failed.map((f) => '失败 ' + f),
+        '',
+      ].join('\r\n'),
+      'utf8'
+    );
+  } catch (e) { /* 状态文件失败不影响注册 */ }
   if (done.length) {
     console.log('注册完成（开机自动运行宿主）：');
     for (const d of done) console.log('  ' + d);
@@ -87,7 +102,7 @@ function register() {
     console.log('          如需随 Word 关闭而退出，把 config.json 的 lifecycle.exitWithWord 设为 true。');
     console.log('服务状态与 AI 进度：local-service/service.log（或双击「查看后台状态.cmd」实时查看）。');
   } else {
-    console.log('[提示] 开机自启注册未成功（可能被安全策略拦截）。宿主仍可立即启动（--now），本次登录会话内随 Word 启停有效；开机自启可在安全策略允许后重新运行本脚本注册。');
+    console.log('[提示] 开机自启注册未成功（可能被安全策略拦截）。宿主仍可立即启动（--now），本次登录会话内有效；开机自启可在安全策略允许后重新运行本脚本注册。');
   }
 }
 
