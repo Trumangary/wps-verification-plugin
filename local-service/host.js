@@ -92,7 +92,19 @@ function spawnService() {
   }
 }
 
-/* ---------------- 主循环 ---------------- */
+/* ---------------- 主循环 ----------------
+ * 常驻模式（默认）：宿主在线期间始终保持服务运行 —— 加载项清单（jsplugins.xml/ribbon.xml）
+ *   由该服务托管，必须早于 Word 打开文档就绪，否则功能区选项卡不出现（曾多次踩坑）。
+ * 随 Word 退出模式（config.json: lifecycle.exitWithWord = true）：Word 关闭后服务退出，
+ *   失效 1 分钟强制结束。
+ */
+const EXIT_WITH_WORD = (() => {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+    return !!(cfg.lifecycle && cfg.lifecycle.exitWithWord);
+  } catch (e) { return false; }
+})();
+
 let spawning = false;
 let goneSince = 0;
 
@@ -101,17 +113,19 @@ async function tick() {
   try { wps = await isWpsRunning(); } catch (e) { /* 视为未运行 */ }
   try { svcPid = await getServicePid(); } catch (e) { svcPid = null; }
 
-  if (wps) {
-    goneSince = 0;
-    if (!svcPid && !spawning) {
-      spawning = true;
-      spawnService();
-      setTimeout(() => { spawning = false; }, 10000); // 拉起冷却，避免重复 start
-    }
+  // 服务缺席即拉起（无论 Word 是否在运行），保证 Word 启动瞬间清单已可访问
+  if (!svcPid && !spawning) {
+    spawning = true;
+    spawnService();
+    setTimeout(() => { spawning = false; }, 3000); // 拉起冷却，避免重复启动
     return;
   }
 
-  // Word 未运行
+  if (!EXIT_WITH_WORD) return; // 常驻模式：不做任何关闭动作
+
+  if (wps) { goneSince = 0; return; }
+
+  // 随 Word 退出模式：Word 未运行
   if (svcPid) {
     if (!goneSince) {
       goneSince = Date.now();
@@ -128,6 +142,6 @@ async function tick() {
   }
 }
 
-log('宿主已启动（随 Word 启停）');
+log(`宿主已启动（${EXIT_WITH_WORD ? '随 Word 启停' : '常驻：保持服务在线'}）`);
 setInterval(tick, 1000);
 tick();

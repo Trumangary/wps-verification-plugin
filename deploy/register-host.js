@@ -83,7 +83,8 @@ function register() {
   if (done.length) {
     console.log('注册完成（开机自动运行宿主）：');
     for (const d of done) console.log('  ' + d);
-    console.log('宿主逻辑：Word 启动 → 后台隐藏拉起校验服务（全程无窗口）；Word 关闭 → 服务自动退出（失效 1 分钟强制关闭）。');
+    console.log('宿主逻辑：常驻后台保持校验服务在线（全程无窗口），Word 随时可加载「校对助手」选项卡；');
+    console.log('          如需随 Word 关闭而退出，把 config.json 的 lifecycle.exitWithWord 设为 true。');
     console.log('服务状态与 AI 进度：local-service/service.log（或双击「查看后台状态.cmd」实时查看）。');
   } else {
     console.log('[提示] 开机自启注册未成功（可能被安全策略拦截）。宿主仍可立即启动（--now），本次登录会话内随 Word 启停有效；开机自启可在安全策略允许后重新运行本脚本注册。');

@@ -22,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.5.1';
+const SERVICE_VERSION = '1.5.2';
 
 /* ---------------- 日志落盘（服务全程无窗口后台运行） ----------------
  * 控制台不可见时，状态与 AI 进度写入 local-service/service.log；
@@ -79,6 +79,9 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_CONFIG = {
   port: 36666,
   host: '127.0.0.1',
+  // 生命周期：exitWithWord=true 时服务随 Word 关闭而退出；默认常驻（插件清单由本服务托管，
+  // 必须先于 Word 加载插件就绪，退出会导致下次打开 Word 时选项卡时有时无）。
+  lifecycle: { exitWithWord: false },
   ai: {
     enabled: false,
     apiKey: '',
@@ -95,6 +98,7 @@ function loadConfig() {
     return {
       ...DEFAULT_CONFIG,
       ...raw,
+      lifecycle: { ...DEFAULT_CONFIG.lifecycle, ...(raw.lifecycle || {}) },
       ai: { ...DEFAULT_CONFIG.ai, ...(raw.ai || {}) },
     };
   } catch (e) {
@@ -461,7 +465,7 @@ function startWpsLifecycle(opts) {
   return timer;
 }
 
-if (require.main === module) {
+if (require.main === module && config.lifecycle.exitWithWord) {
   startWpsLifecycle({
     check: () => new Promise((resolve) => {
       execFile('tasklist', ['/FI', 'IMAGENAME eq wps.exe', '/NH'], { windowsHide: true }, (err, out) => resolve(isWpsRunningFromTasklist(err ? '' : out)));
@@ -483,7 +487,8 @@ if (require.main === module) {
     const keyCount = [config.ai.apiKey, ...(Array.isArray(config.ai.apiKeys) ? config.ai.apiKeys : [])]
       .filter((k, i, arr) => typeof k === 'string' && k.trim() && arr.indexOf(k) === i).length;
     console.log(`AI 补位: ${config.ai.enabled && keyCount ? `已配置（${keyCount} 个 Key，模型 ${FIXED_MODEL}）` : '未启用'}`);
-    console.log('生命周期：随 Word 启停（wps.exe 关闭后自动退出，失效 1 分钟强制关闭）');
+    console.log('生命周期：常驻后台（宿主在线时保持运行，保证 Word 随时能加载加载项）');
+    console.log('          如需随 Word 关闭而退出，把 config.json 的 lifecycle.exitWithWord 设为 true。');
     console.log(`运行模式：后台静默（无控制台窗口），状态与 AI 进度记录于 ${LOG_PATH}`);
   });
 }

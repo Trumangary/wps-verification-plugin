@@ -1,21 +1,23 @@
 ' ============================================================
-'  WPS 校对助手 —— 静默启动（双击后不出现任何窗口）
-'  作用：在后台启动「随 Word 启停」宿主；Word 打开时自动拉起校验服务。
-'  纯 ASCII，路径自动解析，可直接双击或固定到任务栏。
+'  WPS Proofreader - silent launcher (no window at all)
+'  Registers autostart when possible, then starts the hidden host.
+'  The host keeps the local service alive so Word can load the
+'  "Proofreader" ribbon tab at any time.
+'  Double-click this file, or pin it to the taskbar.
 ' ============================================================
 Option Explicit
 
-Dim fso, sh, dir, node, host, base, sub_
+Dim fso, sh, dir, node, host, reg, base, sub_, cmd
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 
-' 1) 首选工作区自带 Node 运行时
+' 1) preferred: bundled Node runtime in the workspace
 node = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
 If Not fso.FileExists(node) Then
-  ' 2) 任意版本目录
+  ' 2) fallback: scan any version folder
   base = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.workbuddy\binaries\node\versions"
   If fso.FolderExists(base) Then
     For Each sub_ In fso.GetFolder(base).SubFolders
@@ -24,13 +26,20 @@ If Not fso.FileExists(node) Then
   End If
 End If
 
-host = dir & "\local-service\host.js"
-
 If Not fso.FileExists(node) Then
-  MsgBox "未找到 Node.js 运行时，无法启动后台服务。" & vbCrLf & vbCrLf & _
-         "请重新运行 一键启动.cmd，或确认以下路径存在：" & vbCrLf & node, 16, "WPS 校对助手"
+  MsgBox "Node.js runtime not found. Please run the launcher .cmd first." & vbCrLf & vbCrLf & _
+         "Expected path:" & vbCrLf & node, 16, "WPS Proofreader"
   WScript.Quit 1
 End If
 
-' 0 = 完全不显示窗口；False = 不等待退出
-sh.Run """" & node & """ """ & host & """", 0, False
+reg = dir & "\deploy\register-host.js"
+host = dir & "\local-service\host.js"
+
+If fso.FileExists(reg) Then
+  cmd = """" & node & """ """ & reg & """ --now"
+Else
+  cmd = """" & node & """ """ & host & """"
+End If
+
+' window style 0 = fully hidden; False = do not wait
+sh.Run cmd, 0, False

@@ -21,7 +21,7 @@
 ```
 
 - **单例复用**：加载项启动先 `/ping`，端口占用即视为服务存活，直接复用；否则由宿主自动拉起。
-- **随 Word 启停**（v1.5.0）：服务生命周期绑定 Word——打开 Word 自动启动，关闭 Word 自动退出；若自动退出失效，1 分钟后强制关闭。宿主 `local-service/host.js` 常驻无窗口（开机自启，`node deploy/register-host.js --remove` 可注销）。
+- **常驻后台**（v1.5.2，重要）：宿主 `local-service/host.js` 常驻无窗口，**始终保证本地服务在线**。原因：加载项清单（`jsplugins.xml` / `ribbon.xml`）由该服务托管，必须在 Word 创建文档窗口前就可访问；服务若随 Word 退出，下次打开 Word 会出现「选项卡时有时无」（v1.5.0/v1.5.1 的真实缺陷）。如需恢复「随 Word 关闭而退出」，把 `config.json` 的 `lifecycle.exitWithWord` 设为 `true`（此时失效 1 分钟强制结束）。
 - **全程无窗口**（v1.5.1）：服务以 `CREATE_NO_WINDOW` 方式在后台静默运行，**不显示任何 CMD 窗口**；运行状态与 AI 进度写入 `local-service/service.log`，需要查看时双击 `查看后台状态.cmd`（只读窗口，关闭不影响服务）。
 - **默认离线**：规则引擎默认开启、不联网；AI 校对需显式点击且配置密钥后才触发。
 
@@ -31,7 +31,7 @@
 wps-proofreader/
 ├─ local-service/            # 本地服务
 │  ├─ server.js              # HTTP 服务 + 静态托管（生命周期绑定 wps.exe）
-│  ├─ host.js                # 随 Word 启停宿主（常驻无窗口，隐藏拉起/强杀服务）
+│  ├─ host.js                # 常驻管家（无窗口，保持服务在线；可选随 Word 退出）
 │  ├─ service.log            # 服务运行日志 + AI 进度（无窗口时的唯一状态出口）
 │  ├─ docx-parser.js         # docx 解析与字符位置映射
 │  ├─ rules.js               # GB/T 15834 规则引擎（13 类规则）
@@ -68,7 +68,7 @@ wps-proofreader/
 
 ### 日常使用（推荐）
 
-首次部署后，日常**直接打开 Word 即可**，无需任何操作：宿主随登录自动运行，Word 启动即拉起服务，关闭 Word 服务自动退出，全程无窗口。
+首次部署后，日常**直接打开 Word 即可**，无需任何操作：宿主随登录自动运行并保持服务在线，关闭 Word 后服务继续待命（无窗口、无托盘），下次打开 Word 选项卡立即出现。
 
 若需手动启动（例如刚重启、宿主未随登录运行）：双击根目录 **`静默启动.vbs`**（零窗口）或 `一键启动.cmd`（成功时也是一闪即退，无输出）。
 
@@ -171,10 +171,11 @@ node tests/install-check.js       # 安装幂等性/共存验证
 | 现象 | 原因与处理 |
 |---|---|
 | **按钮图标显示为「?」占位符**（本机已遇） | WPS 2019 的 `getImage` 返回值会被当作**相对加载项根 URL 的路径**拼接请求，不支持绝对 URL / file URI / base64 data URI：实测绝对 URL `http://127.0.0.1:36666/icons/ai.png` 产生畸形请求 `GET /http://127.0.0.1:36666/icons/ai.png`（404 → 占位图），base64 则完全不请求。修复：`GetImage` 只返回纯相对路径（`icons/check.png`），且不带查询串。服务日志（`[req] GET ...`）可直接判定 WPS 实际请求了什么。 |
-| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.5.1`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
+| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.5.2`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
 | **全文校对提示检出 N 处但结果面板仍为 0**（本机已遇） | 任务窗格 `postMessage` 在 WPS 2019 中可能不可达。已增加服务端兜底通道：`/api/set-result` + `/api/last-result`，窗格每 1.5 秒轮询；同时窗格就绪后主动回呼补发。 |
 | **高亮提示“因位置漂移未标记”**（本机已遇） | `Content.Text` 下标与 `Range` 位置口径不一致。已改为按「原文 + 前后文锚点」在文档中分段扫描定位，不再只依赖 ±2 位偏移。 |
 | **改了代码但点击按钮仍是旧行为** | 服务缓存了旧代码。关闭 Word（服务随之自动退出）后重新打开，宿主自动拉起新代码；或结束占用 36666 的 node 进程，宿主 1 秒内重新拉起。 |
+| **打开 Word 看不到「校对助手」选项卡**（本机已遇） | 根因是加载项由本地服务托管，服务必须在 Word 创建文档窗口前就绪。① 先看端口：`查看后台状态.cmd` 显示 36666 是否监听；② 未监听 → 双击 `静默启动.vbs`（或 `一键启动.cmd`）拉起宿主，再**重开 Word**；③ 宿主在线但选项卡仍无 → 说明打开 Word 时服务未起，重开一次 Word 即可（v1.5.2 起宿主常驻，不会再出现该时序问题）；④ 首次部署需重启一次 WPS 才能加载新注册的 `jsplugins.xml`。 |
 | **想确认后台服务/AI 是否在跑（v1.5.1 起不再有 CMD 窗口）** | 服务已改为全程静默后台运行，**不显示任何控制台窗口**，属正常。查看状态：双击 `查看后台状态.cmd`，实时显示端口监听状态与 `service.log` 尾部（含 `[ai] 进度 xx%` 行）。若端口未监听：打开 Word 会自动拉起；仍不行则双击 `静默启动.vbs` 手动拉起宿主。 |
 | **双击 `.cmd` 中文乱码 / 窗口一闪而过**（本机已遇） | UTF-8+LF 写的批处理须用 **GBK+CRLF**（`chcp 936`），且标签须在顶层、不用括号块+延迟展开。已修复。 |
 | **双击 `.js` 报 `800A03EA JavaScript 编译错误`**（本机已遇） | `.js` 被 Windows Script Host 用 JScript 打开所致。一律**双击 `.cmd`**（`一键启动.cmd` / `诊断加载.cmd`），不要双击 `.js`。`.js` 只能在命令行用 node 执行。 |
