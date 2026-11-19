@@ -10,6 +10,7 @@ const assert = require('assert');
 
 const MAIN = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public', 'js', 'main.js'), 'utf8');
 const FORMAT_SRC = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public', 'js', 'format-check.js'), 'utf8');
+const RIBBON = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public', 'ribbon.xml'), 'utf8');
 
 // ---- 构造 WPS jsapi 桩 ----
 const highlights = [];
@@ -116,10 +117,24 @@ vm.runInContext(MAIN, sandbox);
 // ---- 断言 ----
 (async () => {
   // 1. 全局回调已导出
-  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+  for (const fn of ['GetImage', 'OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
     assert.strictEqual(typeof sandbox[fn], 'function', `缺少 ${fn}`);
   }
   console.log('PASS 1: ribbon 回调全部导出');
+
+  // 1b. 按钮图标：ribbon.xml 必须用 getImage（WPS 2019 不认 image 属性），各按钮返回专属 URL
+  assert.ok(!/\bimage\s*=/.test(RIBBON), 'ribbon.xml 仍在用 WPS 不识别的 image 属性');
+  const btnIds = ['btnCheckAll', 'btnCheckAI', 'btnCheckFormat', 'btnClearMarks', 'btnPane', 'btnAbout'];
+  for (const id of btnIds) {
+    assert.ok(RIBBON.indexOf('id="' + id + '"') >= 0, 'ribbon.xml 缺少按钮 ' + id);
+    const url = sandbox.GetImage({ Id: id });
+    assert.ok(/^http:\/\/127\.0\.0\.1:36666\/icons\/.+\.png/.test(url), id + ' 图标 URL 异常: ' + url);
+  }
+  // 每个按钮图标文件名互不相同（各有专属图标）
+  const iconUrls = btnIds.map(id => sandbox.GetImage({ Id: id }));
+  assert.strictEqual(new Set(iconUrls).size, btnIds.length, '存在按钮复用同一图标');
+  assert.strictEqual(sandbox.GetImage({ Id: 'unknown' }), '', '未知按钮应返回空串');
+  console.log('PASS 1b: 6 个按钮各有专属图标，ribbon 使用 getImage 回调');
 
   // 2. 事件监听已注册
   assert.strictEqual(typeof selectionHandler, 'function', 'WindowSelectionChange 未注册');

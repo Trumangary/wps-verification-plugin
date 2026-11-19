@@ -25,7 +25,7 @@ echo.
 echo [1/2] 启动本地校验服务...
 set "SVCVER="
 for /f "usebackq tokens=*" %%V in (`curl -s http://127.0.0.1:36666/ping`) do set "SVCVER=%%V"
-echo %SVCVER% | findstr "1.4.0" >nul
+echo %SVCVER% | findstr "1.4.1" >nul
 if not errorlevel 1 goto svcok
 echo       Old service detected, restarting...
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":36666" ^| findstr "LISTENING"') do taskkill /f /pid %%P >nul 2>&1

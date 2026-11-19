@@ -1,5 +1,8 @@
 'use strict';
-/** 纯 Node 标准库生成 16x16 RGBA PNG 图标（带简单图形），无需任何图片库。 */
+/**
+ * 纯 Node 标准库生成 32x32 RGBA PNG 图标（带语义化图形），无需任何图片库。
+ * 每个功能一个专属图标，供 ribbon.xml 的 getImage 回调按 control.Id 返回。
+ */
 const fs = require('fs');
 const zlib = require('zlib');
 const path = require('path');
@@ -35,35 +38,95 @@ function makePng(size, pixelFn) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-const S = 16;
+const S = 32;
+const T = [0, 0, 0, 0]; // 透明
+
+// ---- 绘图辅助 ----
+const inRect = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+const inCircle = (x, y, cx, cy, r) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+// 点到线段距离（用于勾、叉）
+function distSeg(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
 const icons = {
-  // 勾选标记（绿底白勾）
+  // 全文校对：放大镜 + 对勾（查找校验）
   'check.png': (x, y) => {
-    const onCheck = (x >= 3 && x <= 5 && y >= 8 && y <= 10) || (x >= 5 && x <= 7 && y >= 10 && y <= 12) ||
-      (x >= 7 && x <= 13 && y >= 4 && y <= 6);
-    return onCheck ? [255, 255, 255, 255] : [46, 160, 67, 255];
+    if (inCircle(x, y, 13, 13, 9)) {
+      // 镜圈边框
+      const d = Math.hypot(x - 13, y - 13);
+      if (d > 7) return [46, 160, 67, 255];
+      // 镜内对勾
+      if (distSeg(x, y, 9, 13, 12, 16) <= 1.3 || distSeg(x, y, 12, 16, 18, 9) <= 1.3) return [255, 255, 255, 255];
+      return [238, 248, 240, 255];
+    }
+    // 手柄
+    if (distSeg(x, y, 19, 19, 27, 27) <= 2.2) return [46, 160, 67, 255];
+    return T;
   },
-  // AI 星标（紫底白星，菱形近似）
+
+  // AI 语义校对：紫色圆底 + 白色四角星 + 两个小星点
   'ai.png': (x, y) => {
-    const cx = 8, cy = 8;
-    const d = Math.abs(x - cx) + Math.abs(y - cy);
-    const d2 = Math.max(Math.abs(x - cx), Math.abs(y - cy));
-    return (d <= 6 || d2 <= 2) ? [255, 255, 255, 255] : [123, 77, 191, 255];
+    if (!inCircle(x, y, 16, 16, 15)) return T;
+    const base = [123, 77, 191, 255];
+    const cx = 15, cy = 16;
+    const dx = Math.abs(x - cx), dy = Math.abs(y - cy);
+    // 四角星：中心菱形 + 十字尖
+    if (dx + dy <= 7 || (dx <= 1 && dy <= 11) || (dy <= 1 && dx <= 11)) return [255, 255, 255, 255];
+    // 小星点
+    if (inCircle(x, y, 25, 7, 2) || inCircle(x, y, 26, 23, 1.5)) return [220, 200, 255, 255];
+    return base;
   },
-  // 清除（红底白叉）
+
+  // 格式规范检查：蓝色标尺 + 刻度
+  'format.png': (x, y) => {
+    if (!inRect(x, y, 3, 9, 28, 22)) return T;
+    // 尺身
+    if (y >= 10 && y <= 21) {
+      // 顶边高亮
+      if (y === 10) return [90, 170, 235, 255];
+      // 刻度线
+      const majors = [5, 11, 17, 23];
+      if (y >= 12 && y <= 16 && majors.some(m => Math.abs(x - m) <= 0.8)) return [255, 255, 255, 255];
+      if (y >= 12 && y <= 14 && [8, 14, 20, 26].some(m => Math.abs(x - m) <= 0.7)) return [220, 240, 255, 255];
+      return [52, 120, 190, 255];
+    }
+    return [30, 90, 150, 255];
+  },
+
+  // 清除高亮：橡皮擦 + 擦除痕迹
   'clear.png': (x, y) => {
-    const onX = Math.abs(x - y) <= 1 || Math.abs(x - (15 - y)) <= 1;
-    return onX ? [255, 255, 255, 255] : [204, 60, 60, 255];
+    // 擦痕（虚线）
+    if (y >= 5 && y <= 7 && [3, 5, 7].some(b => x >= b * 4 && x <= b * 4 + 5)) return [150, 160, 170, 255];
+    // 橡皮主体（倾斜矩形近似）
+    if (inRect(x, y, 8, 12, 24, 26)) {
+      if (y <= 14) return [230, 130, 130, 255];       // 顶部粉色
+      if (x <= 12) return [245, 170, 170, 255];        // 左侧亮面
+      if (y >= 23) return [200, 70, 70, 255];          // 底部深红（橡皮套）
+      return [214, 90, 90, 255];
+    }
+    return T;
   },
-  // 面板（蓝底白框）
+
+  // 结果面板：窗口 + 左侧栏 + 列表行
   'pane.png': (x, y) => {
-    const border = (x === 2 || x === 13 || y === 2 || y === 13) || (x === 10 && y > 2 && y < 13);
-    return border ? [255, 255, 255, 255] : [52, 120, 190, 255];
+    if (!inRect(x, y, 3, 5, 28, 26)) return T;
+    const border = (x <= 4 || x >= 27 || y <= 6 || y >= 25);
+    if (border) return [52, 120, 190, 255];
+    // 左侧导航栏
+    if (x >= 6 && x <= 11) return [210, 230, 248, 255];
+    // 右侧列表行
+    if (x >= 14 && x <= 25 && ([10, 15, 20].some(ly => Math.abs(y - ly) <= 1))) return [120, 160, 200, 255];
+    return [255, 255, 255, 255];
   },
-  // 关于（灰底白 i）
+
+  // 关于：灰色圆底 + 白色 i
   'about.png': (x, y) => {
-    const dot = (y === 3 || y === 4) && x >= 7 && x <= 8;
-    const stem = x >= 7 && x <= 8 && y >= 6 && y <= 12;
+    if (!inCircle(x, y, 16, 16, 15)) return T;
+    const dot = inCircle(x, y, 16, 10, 2);
+    const stem = inRect(x, y, 14, 14, 18, 24);
     return (dot || stem) ? [255, 255, 255, 255] : [110, 110, 120, 255];
   },
 };
