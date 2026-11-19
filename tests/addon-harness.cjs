@@ -141,6 +141,16 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(!/label="清除高亮"/.test(RIBBON), 'ribbon.xml 仍残留旧按钮名「清除高亮」');
   console.log('PASS 1c: 清除按钮名称为「清除校对标记」');
 
+  // 1d. 6 个图标文件均为有效 PNG 且为 32×32（v1.4.3 设计稿导入）
+  for (const name of ['check', 'ai', 'format', 'clear', 'pane', 'about']) {
+    const p = path.join(__dirname, '..', 'addon', 'public', 'icons', name + '.png');
+    const buf = fs.readFileSync(p);
+    assert.strictEqual(buf.slice(1, 4).toString('ascii'), 'PNG', name + '.png 不是有效 PNG');
+    assert.strictEqual(buf.readUInt32BE(16), 32, name + '.png 宽度不是 32');
+    assert.strictEqual(buf.readUInt32BE(20), 32, name + '.png 高度不是 32');
+  }
+  console.log('PASS 1d: 6 个图标均为 32×32 有效 PNG');
+
   // 2. 事件监听已注册
   assert.strictEqual(typeof selectionHandler, 'function', 'WindowSelectionChange 未注册');
   console.log('PASS 2: 选区变化监听已注册');

@@ -1,7 +1,11 @@
 'use strict';
 /**
- * 纯 Node 标准库生成 32x32 RGBA PNG 图标（带语义化图形），无需任何图片库。
- * 每个功能一个专属图标，供 ribbon.xml 的 getImage 回调按 control.Id 返回。
+ * 【已停用 · v1.4.3 起】程序化图标生成器。
+ *
+ * 自 v1.4.3 起，功能区图标改用设计稿（蓝色线性图标集），
+ * 由 `deploy/import-icons.py` 从 `deploy/icon-src/` 导入生成。
+ * **请勿运行本脚本**：它会用程序化图形覆盖 addon/public/icons 下的设计稿图标。
+ * 保留本文件仅作历史参考与无依赖兜底方案。
  */
 const fs = require('fs');
 const zlib = require('zlib');
