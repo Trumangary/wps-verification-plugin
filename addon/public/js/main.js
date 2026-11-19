@@ -373,7 +373,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.5`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.6`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -527,7 +527,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.4.5\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅，已取消每页22行）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.5：六功能按钮统一 large 并列格局（图标在上文字在下），去除分隔线。`);
+  alert(`WPS 校对助手 v1.4.6\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查（正文固定行距28-32磅；页边距上3.5/下3/左右2.5cm）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */

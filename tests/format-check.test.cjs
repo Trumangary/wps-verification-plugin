@@ -22,14 +22,21 @@ function para(o) {
   };
 }
 
-function makeDoc(paras, footerText, linesPage) {
+function makeDoc(paras, footerText, linesPage, margins) {
+  const ps = { LinesPage: linesPage === undefined ? 0 : linesPage };
+  if (margins) {
+    ps.TopMargin = margins.top || 0;
+    ps.BottomMargin = margins.bottom || 0;
+    ps.LeftMargin = margins.left || 0;
+    ps.RightMargin = margins.right || 0;
+  }
   return {
     Paragraphs: { Count: paras.length, Item: (i) => paras[i - 1] },
     Sections: {
       Count: 1,
       Item: () => ({ Footers: { Count: 1, Item: () => ({ Range: { Text: footerText || '' } }) } }),
     },
-    PageSetup: { LinesPage: linesPage === undefined ? 0 : linesPage },
+    PageSetup: ps,
   };
 }
 
@@ -136,4 +143,33 @@ assert.strictEqual(hasBodySpacing(4, 33, 22), true, '固定行距33应报错');
 assert.strictEqual(hasBodySpacing(1, 30, 22), true, '1.5倍行距应报错（须固定值）');
 console.log('PASS 7: 正文固定行距28-32合规，越界/非固定值报错；每页行数不影响');
 
-console.log('\n全部 7 项格式检查断言通过。');
+// 场景7：页边距检查 —— 上3.5cm 下3cm 左右2.5cm
+const CM = 28.3465;
+function marginsOf(topCm, botCm, leftCm, rightCm) {
+  return { top: topCm * CM, bottom: botCm * CM, left: leftCm * CM, right: rightCm * CM };
+}
+function marginCodes(margins) {
+  return check(makeDoc(bodyOnly(4, 30), '-1-', 0, margins)).map(x => x.code);
+}
+// 7a. 合规边距零告警
+const okCodes = marginCodes(marginsOf(3.5, 3, 2.5, 2.5));
+assert.ok(!okCodes.some(c => c.indexOf('FMT_MARGIN') === 0), '合规边距不应告警，实际：' + okCodes.join(','));
+// 7b. 上边距错误
+let mc = marginCodes(marginsOf(2.5, 3, 2.5, 2.5));
+assert.ok(mc.includes('FMT_MARGIN_TOP'), '上边距错误未检出');
+// 7c. 下边距错误
+mc = marginCodes(marginsOf(3.5, 3.5, 2.5, 2.5));
+assert.ok(mc.includes('FMT_MARGIN_BOTTOM'), '下边距错误未检出');
+// 7d. 左右边距错误
+mc = marginCodes(marginsOf(3.5, 3, 3.0, 2.0));
+assert.ok(mc.includes('FMT_MARGIN_LEFT'), '左边距错误未检出');
+assert.ok(mc.includes('FMT_MARGIN_RIGHT'), '右边距错误未检出');
+// 7e. 边距属性不可读（值为0）时跳过，不误报
+mc = marginCodes({ top: 0, bottom: 0, left: 0, right: 0 });
+assert.ok(!mc.some(c => c.indexOf('FMT_MARGIN') === 0), '边距不可读时不应告警');
+// 7f. 容差内（±2pt）不告警
+mc = marginCodes({ top: 3.5 * CM + 1.5, bottom: 3 * CM - 1.5, left: 2.5 * CM + 1, right: 2.5 * CM - 1 });
+assert.ok(!mc.some(c => c.indexOf('FMT_MARGIN') === 0), '容差内不应告警');
+console.log('PASS 8: 页边距检查（上3.5/下3/左右2.5cm）合规零告警、错误检出、不可读跳过、容差正常');
+
+console.log('\n全部 8 项格式检查断言通过。');

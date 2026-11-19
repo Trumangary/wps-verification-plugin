@@ -6,6 +6,7 @@
  *   一级标题：一、二、三……，3号黑体
  *   二级及以下：（一）/1、/(1)，3号楷体
  *   页码：页脚居中 "-1-"
+ *   页边距：上3.5cm 下3cm 左右2.5cm
  *   落款：行文机关全称/简称 + 右下角阿拉伯数字成文时间
  *   附件：正文后注明顺序和名称；附件首页左上角"附件1"（3号楷体）
  *
@@ -21,6 +22,8 @@
   var LINE_EXACTLY = 4;   // wdLineSpaceExactly
   var BODY_LINE_MIN = 28; // 正文固定行距下限（磅）
   var BODY_LINE_MAX = 32; // 正文固定行距上限（磅）
+  var CM_TO_PT = 28.3465; // 1 厘米 = 28.3465 磅
+  var MARGIN_TOL = 2;     // 页边距容差（磅，约 0.07cm，吸收 WPS 内部舍入）
 
   function issue(code, severity, message, paraIndex, start, end, detail) {
     return {
@@ -213,6 +216,38 @@
     }
   }
 
+  /** 页边距检查：上3.5cm 下3cm 左右2.5cm（PageSetup 值单位为磅） */
+  function checkMargins(doc, issues) {
+    var ps = null;
+    try { ps = doc.PageSetup; } catch (e) {}
+    if (!ps) {
+      try {
+        if (doc.Sections && doc.Sections.Count) ps = doc.Sections.Item(1).PageSetup;
+      } catch (e) {}
+    }
+    if (!ps) return;
+
+    var expect = [
+      { key: 'TopMargin',    code: 'FMT_MARGIN_TOP',    label: '上边距', cm: 3.5 },
+      { key: 'BottomMargin', code: 'FMT_MARGIN_BOTTOM', label: '下边距', cm: 3   },
+      { key: 'LeftMargin',   code: 'FMT_MARGIN_LEFT',   label: '左边距', cm: 2.5 },
+      { key: 'RightMargin',  code: 'FMT_MARGIN_RIGHT',  label: '右边距', cm: 2.5 },
+    ];
+    for (var i = 0; i < expect.length; i++) {
+      var m = expect[i];
+      var actual = 0;
+      try { actual = Number(ps[m.key]) || 0; } catch (e) { continue; }
+      if (actual <= 0) continue; // 属性不可读 / 未设置时跳过，避免误报
+      var expectPt = m.cm * CM_TO_PT;
+      if (Math.abs(actual - expectPt) > MARGIN_TOL) {
+        issues.push(issue(m.code, 'error',
+          '页边距' + m.label + '应为' + m.cm + 'cm',
+          null, 0, 0,
+          '实际：' + (actual / CM_TO_PT).toFixed(2) + 'cm（' + actual.toFixed(1) + '磅）'));
+      }
+    }
+  }
+
   function checkFooter(doc, issues) {
     try {
       if (!doc.Sections || !doc.Sections.Count) return;
@@ -288,6 +323,7 @@
       checkTitle(paras, issues);
       checkBody(paras, issues);
       checkHeadings(paras, issues);
+      checkMargins(doc, issues);
       checkFooter(doc, issues);
       checkSignature(paras, issues);
       checkAttachments(paras, issues);
