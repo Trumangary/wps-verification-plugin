@@ -1,0 +1,16 @@
+{
+  "port": 36666,
+  "host": "127.0.0.1",
+  "idleTimeoutMinutes": 30,
+  "ai": {
+    "enabled": true,
+    "apiKey": "sk-REPLACE_WITH_PRIMARY_KEY",
+    "apiKeys": [
+      "sk-REPLACE_WITH_PRIMARY_KEY",
+      "sk-REPLACE_WITH_BACKUP_KEY"
+    ],
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "baseURL": "https://api.siliconflow.cn/v1",
+    "enableThinking": false
+  }
+}

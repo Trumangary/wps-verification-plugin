@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">
+  <ribbon startFromScratch="false">
+    <tabs>
+      <tab id="tabProofreader" label="校对助手">
+        <group id="grpCheck" label="智能校对">
+          <button id="btnCheckAll"
+                  label="全文校对"
+                  size="large"
+                  image="icons/check.png"
+                  onAction="OnCheckAll"
+                  supertip="校对全文标点、格式与错别字并显示高亮"/>
+          <button id="btnCheckAI"
+                  label="AI语义校对"
+                  size="large"
+                  image="icons/ai.png"
+                  onAction="OnCheckAI"
+                  supertip="调用云端模型校对语病与同音错别字（需先配置密钥）"/>
+          <button id="btnCheckFormat"
+                  label="格式规范检查"
+                  size="large"
+                  image="icons/check.png"
+                  onAction="OnCheckFormat"
+                  supertip="检查标题/正文字体字号行距、层级标题、页码、落款、附件等会议文件格式"/>
+          <button id="btnClearMarks"
+                  label="清除标记"
+                  image="icons/clear.png"
+                  onAction="OnClearMarks"
+                  supertip="清除本文档所有校对高亮与批注"/>
+          <separator id="sep1"/>
+          <button id="btnPane"
+                  label="结果面板"
+                  image="icons/pane.png"
+                  onAction="OnTogglePane"
+                  supertip="打开或关闭校对结果任务窗格"/>
+          <button id="btnAbout"
+                  label="关于"
+                  image="icons/about.png"
+                  onAction="OnAbout"
+                  supertip="查看版本与本地服务状态"/>
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>

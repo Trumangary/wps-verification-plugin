@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  WPS 加载项清单（jsplugins.xml 模式，WPS 2019 支持）
+  由 deploy/install.js 安装到 %APPDATA%\kingsoft\wps\jsaddons\jsplugins.xml
+  节点名为 jspluginonline，与 wpsjs 2.2.3 脚手架生成格式一致。
+-->
+<jsplugins>
+  <jspluginonline name="wps-proofreader" type="wps" url="http://127.0.0.1:36666/" debug="code" customDomain=""/>
+</jsplugins>

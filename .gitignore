@@ -1,0 +1,16 @@
+# 依赖与本地产物
+node_modules/
+addon/node_modules/
+_proof/
+*.log
+*.tmp
+
+# 真实 API 密钥（仅本地保留，仓库只提交 config.example.json）
+local-service/config.json
+
+# 本机私有配置（文档路径等）
+deploy/doc-path.txt
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db

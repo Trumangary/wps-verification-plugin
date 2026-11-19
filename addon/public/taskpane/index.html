@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>校对结果</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Microsoft YaHei", "微软雅黑", sans-serif; font-size: 13px; color: #222; background: #fafafa; }
+    .header { padding: 12px 14px; background: #2b5d8a; color: #fff; }
+    .header h1 { font-size: 15px; font-weight: 600; }
+    .header .sub { font-size: 11px; opacity: .85; margin-top: 3px; }
+    .tabs { display: flex; border-bottom: 1px solid #ddd; background: #fff; }
+    .tab { flex: 1; padding: 10px 4px; text-align: center; cursor: pointer; color: #555; border-bottom: 2px solid transparent; }
+    .tab.active { color: #2b5d8a; border-bottom-color: #2b5d8a; font-weight: 600; }
+    .tab .badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 3px; border-radius: 9px; background: #eee; color: #666; font-size: 11px; }
+    .tab.active .badge { background: #2b5d8a; color: #fff; }
+    .content { padding: 8px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .empty { padding: 40px 10px; text-align: center; color: #999; }
+    .card { background: #fff; border: 1px solid #e2e2e2; border-left: 3px solid #ccc; border-radius: 4px; padding: 10px; margin-bottom: 8px; cursor: pointer; }
+    .card:hover { box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+    .card.error { border-left-color: #cc3c3c; }
+    .card.warning { border-left-color: #e0a800; }
+    .card.info { border-left-color: #5a9; }
+    .card.focus { background: #fffbe6; }
+    .card .meta { font-size: 11px; color: #888; margin-bottom: 5px; display: flex; justify-content: space-between; }
+    .card .type { display: inline-block; padding: 1px 6px; border-radius: 3px; background: #f0f0f0; color: #555; }
+    .card .orig { color: #cc3c3c; text-decoration: line-through; }
+    .card .sugg { color: #1a8a3a; font-weight: 600; }
+    .card .msg { margin-top: 5px; color: #444; }
+    .card .ctx { margin-top: 6px; padding: 5px 7px; background: #f7f7f7; color: #777; font-size: 12px; border-radius: 3px; }
+    .toolbar { padding: 8px 12px; background: #fff; border-bottom: 1px solid #eee; }
+    button { font-family: inherit; font-size: 12px; padding: 5px 12px; margin-right: 6px; border: 1px solid #2b5d8a; background: #fff; color: #2b5d8a; border-radius: 3px; cursor: pointer; }
+    button:hover { background: #2b5d8a; color: #fff; }
+    .filter-label { font-size: 12px; color: #666; margin-right: 4px; }
+    .stat { font-size: 12px; color: #666; padding: 8px 12px; background: #f0f6fb; }
+    .progress { display: none; padding: 10px 12px; background: #fffbe6; border-bottom: 1px solid #f0e0a0; }
+    .progress .pt { font-size: 12px; color: #8a6d00; margin-bottom: 6px; }
+    .progress .bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; }
+    .progress .fill { height: 100%; width: 0%; background: #e0a800; transition: width .3s ease; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>校对结果</h1>
+    <div class="sub" id="subtitle">等待校对…</div>
+  </div>
+  <div class="toolbar">
+    <span class="filter-label">筛选：</span>
+    <button id="f-all" class="flt active">全部</button>
+    <button id="f-punctuation" class="flt">标点</button>
+    <button id="f-wording" class="flt">错别字/语病</button>
+    <button id="f-format" class="flt">格式</button>
+  </div>
+  <div class="stat" id="stat"></div>
+  <div class="progress" id="progress">
+    <div class="pt" id="progress-text">AI 校对中 0%</div>
+    <div class="bar"><div class="fill" id="progress-fill"></div></div>
+  </div>
+  <div class="tabs">
+    <div class="tab active" data-tab="all">全部问题 <span class="badge" id="b-all">0</span></div>
+    <div class="tab" data-tab="category">分类 <span class="badge" id="b-cat">0</span></div>
+    <div class="tab" data-tab="ai">AI 建议 <span class="badge" id="b-ai">0</span></div>
+  </div>
+  <div class="content">
+    <div class="panel active" id="p-all"><div class="empty">点击「全文校对」开始</div></div>
+    <div class="panel" id="p-category"></div>
+    <div class="panel" id="p-ai"><div class="empty">点击「AI语义校对」获取建议</div></div>
+  </div>
+
+  <script>
+    let allIssues = [];
+    let currentMode = 'rules';
+    let filter = 'all';
+
+    const typeNames = {
+      punctuation: '标点', wording: '措辞/错别字', format: '格式', typo: '错别字', grammar: '语病'
+    };
+
+    function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+    function cardHtml(it, idx) {
+      const cls = it.severity === 'error' ? 'error' : (it.severity === 'warning' ? 'warning' : 'info');
+      const tp = it.type || 'typo';
+      const orig = it.original ? `<span class="orig">${esc(it.original)}</span>` : '';
+      const arrow = it.suggestion ? ' <span style="color:#999">→</span> <span class="sugg">${esc(it.suggestion)}</span>' : '';
+      const ctx = it.context ? `<div class="ctx">…${esc(it.context)}…</div>` : '';
+      return `<div class="card ${cls}" data-idx="${idx}" data-type="${esc(tp)}">
+        <div class="meta"><span class="type">${esc(typeNames[tp] || tp)}</span><span>#${idx + 1} · 位置 ${it.start}</span></div>
+        <div>${orig}${arrow}</div>
+        <div class="msg">${esc(it.message || '')}</div>
+        ${ctx}
+      </div>`;
+    }
+
+    function render() {
+      const filtered = allIssues.filter(x => filter === 'all' || x.type === filter || (filter === 'wording' && (x.type === 'wording' || x.type === 'typo' || x.type === 'grammar')));
+      // Tab 全部
+      const pa = document.getElementById('p-all');
+      pa.innerHTML = filtered.length ? filtered.map(cardHtml).join('') : '<div class="empty">当前筛选无结果</div>';
+      // Tab 分类：按 type 分组
+      const groups = {};
+      for (const it of filtered) { (groups[it.type] = groups[it.type] || []).push(it); }
+      let gh = '';
+      for (const [tp, list] of Object.entries(groups)) {
+        gh += `<div style="font-weight:600;color:#2b5d8a;margin:8px 4px 4px">${esc(typeNames[tp] || tp)}（${list.length}）</div>`;
+        gh += list.map(it => cardHtml(it, allIssues.indexOf(it))).join('');
+      }
+      document.getElementById('p-category').innerHTML = gh || '<div class="empty">无结果</div>';
+      // Tab AI
+      const ai = allIssues.filter(x => x.code === 'AI_SUGGESTION');
+      document.getElementById('p-ai').innerHTML = ai.length ? ai.map(it => cardHtml(it, allIssues.indexOf(it))).join('') : '<div class="empty">本次未执行 AI 校对</div>';
+      // 徽标
+      document.getElementById('b-all').textContent = allIssues.length;
+      document.getElementById('b-cat').textContent = Object.keys(groups).length;
+      document.getElementById('b-ai').textContent = ai.length;
+      // 统计
+      const err = allIssues.filter(x => x.severity === 'error').length;
+      document.getElementById('stat').textContent = `共 ${allIssues.length} 处：错误 ${err}，提示 ${allIssues.length - err}`;
+      bindCards();
+    }
+
+    function bindCards() {
+      document.querySelectorAll('.card').forEach(el => {
+        el.addEventListener('click', () => {
+          const idx = +el.dataset.idx;
+          const it = allIssues[idx];
+          if (window.wps && wps.Application && wps.Application.ActiveDocument) {
+            try {
+              const d = wps.Application.ActiveDocument;
+              const r = d.Range(it.start, it.end);
+              r.Select();
+            } catch (e) {}
+          }
+          document.querySelectorAll('.card').forEach(x => x.classList.remove('focus'));
+          el.classList.add('focus');
+        });
+      });
+    }
+
+    // Tab 切换
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(x => x.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('p-' + tab.dataset.tab).classList.add('active');
+      });
+    });
+    // 筛选
+    document.querySelectorAll('.flt').forEach(b => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('.flt').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        filter = b.id.replace('f-', '');
+        render();
+      });
+    });
+
+    // 通知主加载项：窗格脚本已就绪，可接收结果（解决首次推送丢失）
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        window.parent.postMessage({ type: 'TASKPANE_READY' }, '*');
+      }
+    } catch (e) {}
+
+    // 结果兜底：轮询本地服务的最近结果。postMessage 在旧版 WPS 任务窗格中可能不可达。
+    var lastSeq = 0;
+    function pollResult() {
+      try {
+        var x = new XMLHttpRequest();
+        x.open('GET', 'http://127.0.0.1:36666/api/last-result', true);
+        x.timeout = 2000;
+        x.onreadystatechange = function () {
+          if (x.readyState !== 4) return;
+          try {
+            var d = JSON.parse(x.responseText || '{}');
+            if (d.ok && d.result && d.result.payload && d.result.seq > lastSeq) {
+              lastSeq = d.result.seq;
+              applyResult(d.result.payload);
+            }
+          } catch (e) {}
+        };
+        x.send();
+      } catch (e) {}
+    }
+
+    function applyResult(payload) {
+      if (!payload) return;
+      if (payload.mode === 'ai-progress') {
+        var pg = payload.progress || {};
+        var pct = typeof pg.percent === 'number' ? pg.percent : 0;
+        document.getElementById('progress').style.display = 'block';
+        document.getElementById('progress-fill').style.width = pct + '%';
+        document.getElementById('progress-text').textContent =
+          'AI 校对中 ' + pct + '%' + (pg.total ? '（' + (pg.done || 0) + '/' + pg.total + ' 块）' : '') +
+          (pg.note ? ' · ' + pg.note : '');
+        return;
+      }
+      document.getElementById('progress').style.display = 'none';
+      allIssues = payload.issues || [];
+      currentMode = payload.mode;
+      var stat = payload.stats || {};
+      if (currentMode === 'ai') {
+        var t = document.querySelector('.tab[data-tab="ai"]');
+        if (t) t.click();
+      }
+      document.getElementById('subtitle').textContent = currentMode === 'ai' ? 'AI 语义校对'
+        : currentMode === 'cleared' ? '已清除标记' : '本地规则校对';
+      render();
+      if (currentMode !== 'ai' && typeof stat.ok === 'number') {
+        document.getElementById('stat').textContent += ' · 已标记 ' + stat.ok + ' 处' + (stat.fail ? '，未标记 ' + stat.fail + ' 处' : '');
+      }
+    }
+
+    // 立即拉取一次，之后每 1.5 秒轮询
+    pollResult();
+    setInterval(pollResult, 1500);
+
+    // 接收主加载项推送的结果
+    window.addEventListener('message', e => {
+      if (e.data && e.data.type === 'TASKPANE_READY') return;
+      const d = e.data;
+      if (!d) return;
+      if (d.type === 'PROOFREAD_RESULT') {
+        if (d.payload && d.payload.seq && d.payload.seq <= lastSeq) return;
+        applyResult(d.payload);
+      } else if (d.type === 'FOCUS_ISSUE') {
+        const it = d.payload;
+        const el = [...document.querySelectorAll('.card')].find(x => +x.dataset.idx === allIssues.indexOf(it));
+        if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('focus'); }
+      }
+    });
+  </script>
+</body>
+</html>

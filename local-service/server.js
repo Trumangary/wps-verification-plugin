@@ -1,0 +1,295 @@
+'use strict';
+/**
+ * server.js
+ * 本地常驻校验服务（单例）。监听回环地址，供 WPS 加载项调用。
+ * 端点：
+ *   GET  /ping              健康检查
+ *   GET  /api/rules         规则清单
+ *   POST /api/check-text    直接校验纯文本（前端已取到文档文本时用）
+ *   POST /api/check-file    校验本地 docx 文件（传 path 或 base64）
+ *   POST /api/ai            触发 AI 语义校对（需配置 apiKey）
+ *   GET  /api/config        返回运行配置（是否启用 AI）
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { parseDocx, locateParagraph } = require('./docx-parser');
+const rules = require('./rules');
+const { checkAI, FIXED_MODEL } = require('./ai');
+
+const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
+const SERVICE_VERSION = '1.1.0';
+
+// 静态资源 MIME 与路径白名单（防止目录穿越）
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+};
+
+/** 托管加载项静态资源。/ → index.html，其余按 addon/public 相对路径。 */
+function serveStatic(req, res, pathname) {
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  // 仅允许 /addon/ 前缀或根下的加载项文件
+  if (rel.startsWith('/addon/')) rel = rel.slice('/addon'.length);
+  rel = decodeURIComponent(rel);
+  if (rel.includes('..')) { res.writeHead(403); res.end('Forbidden'); return false; }
+  const filePath = path.join(ADDON_PUBLIC, rel);
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+  });
+  fs.createReadStream(filePath).pipe(res);
+  return true;
+}
+
+const CONFIG_PATH = path.join(__dirname, 'config.json');
+const DEFAULT_CONFIG = {
+  port: 36666,
+  host: '127.0.0.1',
+  idleTimeoutMinutes: 30,
+  ai: {
+    enabled: false,
+    apiKey: '',
+    apiKeys: [],
+    model: FIXED_MODEL,
+    baseURL: 'https://api.siliconflow.cn/v1',
+    enableThinking: false,
+  },
+};
+
+function loadConfig() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    return {
+      ...DEFAULT_CONFIG,
+      ...raw,
+      ai: { ...DEFAULT_CONFIG.ai, ...(raw.ai || {}) },
+    };
+  } catch (e) {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+const config = loadConfig();
+let lastActivity = Date.now();
+// 最近一次校对结果（供任务窗格在 postMessage 失效时轮询兜底）
+let lastResult = null;
+// AI 校对进度（前端轮询展示，证明任务未卡死）
+let aiProgress = { active: false, jobId: null, done: 0, total: 0, percent: 0, note: '', at: 0 };
+
+function setCors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+function send(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => {
+      data += c;
+      if (data.length > 200 * 1024 * 1024) reject(new Error('请求体过大'));
+    });
+    req.on('end', () => {
+      try { resolve(data ? JSON.parse(data) : {}); }
+      catch (e) { reject(new Error('JSON 解析失败')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** 把纯文本也构造成 parsed 结构（供 AI 分块用） */
+function textToParsed(text) {
+  const lines = String(text).split('\n');
+  const paragraphs = [];
+  let off = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i];
+    paragraphs.push({ index: i, text: t, start: off, end: off + t.length + 1, contentEnd: off + t.length });
+    off += t.length + 1;
+  }
+  return { fullText: text, paragraphs, charMap: [] };
+}
+
+async function handleCheck(parsed, opts = {}) {
+  const issues = rules.check(parsed.fullText, { paragraphs: parsed.paragraphs, enabledCodes: opts.enabledCodes });
+  // 附带段落信息，便于前端定位上下文
+  for (const it of issues) {
+    const p = locateParagraph(parsed, it.start);
+    it.paraIndex = p ? p.index : null;
+    it.context = p ? p.text.slice(Math.max(0, it.start - p.start - 12), it.start - p.start + (it.end - it.start) + 12) : '';
+  }
+  return issues;
+}
+
+const server = http.createServer(async (req, res) => {
+  setCors(res);
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  const url = new URL(req.url, `http://${config.host}:${config.port}`);
+  const p = url.pathname;
+  lastActivity = Date.now();
+  console.log(`[req] ${req.method} ${p}  ${new Date().toLocaleTimeString()}`);
+
+  try {
+    if (p === '/ping' && req.method === 'GET') {
+      return send(res, 200, { ok: true, service: 'wps-proofreader', version: SERVICE_VERSION, uptime: Math.round(process.uptime()) });
+    }
+
+    // 静态资源（加载项网页、任务窗格、图标）。GET 且非 API 时尝试托管。
+    if (req.method === 'GET' && !p.startsWith('/api/')) {
+      if (serveStatic(req, res, p)) return;
+    }
+
+    if (p === '/api/rules' && req.method === 'GET') {
+      return send(res, 200, { ok: true, rules: rules.listRules() });
+    }
+
+    if (p === '/api/config' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true,
+        config: {
+          port: config.port,
+          aiEnabled: !!(config.ai.enabled && (config.ai.apiKey || (Array.isArray(config.ai.apiKeys) && config.ai.apiKeys.length))),
+          aiModel: FIXED_MODEL,
+          aiKeyCount: [config.ai.apiKey, ...(Array.isArray(config.ai.apiKeys) ? config.ai.apiKeys : [])]
+            .filter((k, i, arr) => typeof k === 'string' && k.trim() && arr.indexOf(k) === i).length,
+        },
+      });
+    }
+
+    // 最近一次校对结果（任务窗格兜底通道）
+    if (p === '/api/last-result' && req.method === 'GET') {
+      return send(res, 200, { ok: true, result: lastResult });
+    }
+
+    // AI 校对进度（前端轮询展示）
+    if (p === '/api/ai/status' && req.method === 'GET') {
+      return send(res, 200, { ok: true, progress: { ...aiProgress } });
+    }
+
+    if (p === '/api/set-result' && req.method === 'POST') {
+      const body = await readBody(req);
+      lastResult = {
+        payload: body.payload || null,
+        seq: (lastResult && lastResult.seq ? lastResult.seq : 0) + 1,
+        at: Date.now(),
+      };
+      return send(res, 200, { ok: true, seq: lastResult.seq });
+    }
+
+    if (p === '/api/check-text' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '缺少 text' });
+      const parsed = textToParsed(body.text);
+      const issues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
+      return send(res, 200, { ok: true, count: issues.length, issues, length: body.text.length });
+    }
+
+    if (p === '/api/check-file' && req.method === 'POST') {
+      const body = await readBody(req);
+      let buf;
+      if (body.base64) {
+        buf = Buffer.from(body.base64, 'base64');
+      } else if (body.path) {
+        if (!fs.existsSync(body.path)) return send(res, 404, { ok: false, error: '文件不存在: ' + body.path });
+        buf = fs.readFileSync(body.path);
+      } else {
+        return send(res, 400, { ok: false, error: '缺少 path 或 base64' });
+      }
+      const parsed = await parseDocx(buf);
+      const issues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
+      return send(res, 200, {
+        ok: true,
+        count: issues.length,
+        issues,
+        paragraphs: parsed.paragraphs.map(x => ({ index: x.index, start: x.start, end: x.end, text: x.text.slice(0, 60) })),
+        length: parsed.fullText.length,
+      });
+    }
+
+    if (p === '/api/ai' && req.method === 'POST') {
+      const body = await readBody(req);
+      const aiConfig = {
+        apiKey: body.apiKey || config.ai.apiKey,
+        apiKeys: body.apiKeys || config.ai.apiKeys,
+        model: FIXED_MODEL,
+        baseURL: body.baseURL || config.ai.baseURL,
+        enableThinking: config.ai.enableThinking,
+      };
+      let parsed;
+      if (body.text) parsed = textToParsed(body.text);
+      else if (body.base64) parsed = await parseDocx(Buffer.from(body.base64, 'base64'));
+      else if (body.path) parsed = await parseDocx(fs.readFileSync(body.path));
+      else return send(res, 400, { ok: false, error: '缺少 text/path/base64' });
+
+      const jobId = String(Date.now());
+      aiProgress = { active: true, jobId, done: 0, total: 0, percent: 0, note: '任务已创建，正在准备…', at: Date.now() };
+      let result;
+      try {
+        result = await checkAI(parsed, aiConfig, function (info) {
+          aiProgress = {
+            active: true,
+            jobId,
+            done: info.done || 0,
+            total: info.total || 0,
+            percent: typeof info.percent === 'number' ? info.percent : 0,
+            note: info.note || '',
+            at: Date.now(),
+          };
+        });
+      } finally {
+        aiProgress = {
+          ...aiProgress,
+          active: false,
+          percent: 100,
+          note: 'AI 校对已完成，正在写入结果…',
+          at: Date.now(),
+        };
+      }
+      return send(res, 200, { ok: true, jobId, ...result });
+    }
+
+    return send(res, 404, { ok: false, error: '未知端点 ' + p });
+  } catch (e) {
+    console.error('[server] error:', e);
+    return send(res, 500, { ok: false, error: e.message });
+  }
+});
+
+// 空闲超时自动退出（默认 30 分钟），释放内存
+if (config.idleTimeoutMinutes > 0) {
+  const timer = setInterval(() => {
+    const idleMs = Date.now() - lastActivity;
+    if (idleMs > config.idleTimeoutMinutes * 60 * 1000) {
+      console.log(`[server] 空闲超过 ${config.idleTimeoutMinutes} 分钟，自动退出`);
+      clearInterval(timer);
+      server.close(() => process.exit(0));
+    }
+  }, 60 * 1000);
+  timer.unref();
+}
+
+if (require.main === module) {
+  server.listen(config.port, config.host, () => {
+    console.log(`WPS 校验服务已启动: http://${config.host}:${config.port}`);
+    const keyCount = [config.ai.apiKey, ...(Array.isArray(config.ai.apiKeys) ? config.ai.apiKeys : [])]
+      .filter((k, i, arr) => typeof k === 'string' && k.trim() && arr.indexOf(k) === i).length;
+    console.log(`AI 补位: ${config.ai.enabled && keyCount ? `已配置（${keyCount} 个 Key，模型 ${FIXED_MODEL}）` : '未启用'}`);
+  });
+}
+
+module.exports = { server, config, handleCheck, textToParsed };

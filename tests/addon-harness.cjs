@@ -1,0 +1,190 @@
+'use strict';
+/**
+ * addon-harness.cjs —— Node 内存 jsapi 桩，执行真实 main.js 并断言核心行为。
+ * 因为本机 Edge headless 截图/DOM 被沙箱阻断，改用此 harness 验证前端逻辑。
+ */
+const vm = require('vm');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const MAIN = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public', 'js', 'main.js'), 'utf8');
+const FORMAT_SRC = fs.readFileSync(path.join(__dirname, '..', 'addon', 'public', 'js', 'format-check.js'), 'utf8');
+
+// ---- 构造 WPS jsapi 桩 ----
+const highlights = [];
+const comments = [];
+let selectionHandler = null;
+
+const mockRange = (start, end) => ({
+  start, end, text: null,
+  get Text() { return this.text === null ? `__RANGE_${start}_${end}__` : this.text; },
+  set Text(v) { this.text = v; },
+  get HighlightColorIndex() { return (highlights.find(h => h.start === start && h.end === end) || {}).color; },
+  set HighlightColorIndex(v) {
+    if (v === 0) {
+      for (let i = highlights.length - 1; i >= 0; i--) {
+        if (highlights[i].start >= start && highlights[i].end <= end) highlights.splice(i, 1);
+      }
+    } else {
+      highlights.push({ start, end, color: v });
+    }
+  },
+  SetRange(s, e) { this.start = s; this.end = e; },
+  Select() { this.selected = true; },
+});
+
+const DOC_TEXT = '截止11月底,收入增长-14.16%。';
+const mockDoc = {
+  Content: (() => {
+    // Content 用独立桩，其高亮赋值不记入 highlights（避免 clearMarks 干扰计数）
+    return {
+      start: 0, end: DOC_TEXT.length, End: DOC_TEXT.length, Text: DOC_TEXT,
+      HighlightColorIndex: 0,
+    };
+  })(),
+  Comments: {
+    Count: 0,
+    Add(range, text) { const c = { range, Text: text, ShowTip: false, Delete() { const i = comments.indexOf(c); if (i >= 0) comments.splice(i, 1); mockDoc.Comments.Count = comments.length; } }; comments.push(c); this.Count++; return c; },
+    Item(i) { return comments[i - 1]; },
+  },
+  // 按文档真实内容返回片段，让漂移校验通过
+  Range(s, e) { const r = mockRange(s, e); r.text = DOC_TEXT.slice(s, e); return r; },
+};
+
+const wpsStub = {
+  Application: {
+    ActiveDocument: mockDoc,
+    DisplayScreenTips: false,
+    set WindowSelectionChange(fn) { selectionHandler = fn; },
+    get WindowSelectionChange() { return selectionHandler; },
+  },
+  CreateTaskPane(url) {
+    return { url, Visible: true, Width: 0,
+      Document: { parentWindow: { postMessage: (...a) => posted.push(a) } } };
+  },
+};
+
+const posted = [];
+let alertMsg = '', confirmResult = true;
+// XHR 桩：覆盖 XHR GET/POST，验证前端不再依赖 fetch/AbortController
+function makeXHR() {
+  const x = {
+    readyState: 0, status: 0, responseText: '', timeout: 0,
+    onreadystatechange: null, onerror: null, ontimeout: null,
+    open(method, url) { this._method = method; this._url = url; },
+    setRequestHeader() {},
+    send(body) {
+      const url = this._url || '';
+      let obj = null;
+      if (url.indexOf('/ping') >= 0) obj = { ok: true };
+      else if (url.indexOf('/api/config') >= 0) obj = { ok: true, config: { port: 36666, aiEnabled: false, aiModel: 'Qwen/Qwen3-8B' } };
+      else if (url.indexOf('/api/check-text') >= 0) {
+        const parsed = JSON.parse(body);
+        assert.strictEqual(parsed.text, mockDoc.Content.Text);
+        obj = { ok: true, count: 2, issues: [
+          { start: 0, end: 2, severity: 'warning', code: 'COMMON_TYPO', message: '截止应改截至', suggestion: '截至', original: '截止' },
+          { start: 6, end: 7, severity: 'error', code: 'HALF_WIDTH_PUNCT', message: '半角逗号', suggestion: '，', original: ',' },
+        ] };
+      } else if (url.indexOf('/api/ai') >= 0) obj = { ok: true, enabled: true, suggestions: [], note: 'OK' };
+      else if (url.indexOf('/api/set-result') >= 0) obj = { ok: true, seq: 1 };
+      else if (url.indexOf('/api/ai/status') >= 0) obj = { ok: true, progress: { active: false, percent: 100, note: '完成' } };
+      else obj = { ok: false };
+      this.status = 200;
+      this.responseText = JSON.stringify(obj);
+      this.readyState = 4;
+      if (this.onreadystatechange) this.onreadystatechange();
+    },
+  };
+  return x;
+}
+
+const sandbox = {
+  wps: wpsStub,
+  window: {},
+  console: { log: () => {}, warn: () => {} },
+  XMLHttpRequest: makeXHR,
+  alert: (m) => { alertMsg = m; },
+  confirm: () => confirmResult,
+  setTimeout: (fn) => { fn(); return 0; },
+  clearTimeout: () => {},
+  document: { querySelectorAll: () => [] },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(FORMAT_SRC, sandbox);
+vm.runInContext(MAIN, sandbox);
+
+// ---- 断言 ----
+(async () => {
+  // 1. 全局回调已导出
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+    assert.strictEqual(typeof sandbox[fn], 'function', `缺少 ${fn}`);
+  }
+  console.log('PASS 1: ribbon 回调全部导出');
+
+  // 2. 事件监听已注册
+  assert.strictEqual(typeof selectionHandler, 'function', 'WindowSelectionChange 未注册');
+  console.log('PASS 2: 选区变化监听已注册');
+
+  // 2b. ribbon 回调不得声明为 async（WPS 2019 arguments error 防护，静态检查源码）
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnClearMarks', 'OnTogglePane']) {
+    const re = new RegExp('async\\s+function\\s+' + fn + '\\b');
+    assert.ok(!re.test(MAIN), `${fn} 被声明为 async，会触发 WPS arguments error`);
+  }
+  console.log('PASS 2b: ribbon 回调均为同步、非 async');
+
+  // 2c. 回调不得直接调用异步实现（必须经 setTimeout 派移出调用栈）
+  const cbBodies = ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnTogglePane', 'OnClearMarks']
+    .map(fn => { const m = MAIN.match(new RegExp('function\\s+' + fn + '\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)\\n\\}')); return m ? m[1] : ''; });
+  assert.ok(cbBodies.every(b => b.indexOf('dispatchAsync') >= 0), '回调未通过 dispatchAsync 派发');
+  assert.ok(!/fetch\s*\(|AbortController/.test(MAIN), 'main.js 仍在使用 fetch/AbortController');
+  console.log('PASS 2c: 回调经 dispatchAsync 派发，且不再使用 fetch/AbortController');
+
+  // 2d. WPS 2019 ribbon 硬约束：onAction 必须接收 control 且同步 return true
+  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+    const re = new RegExp('function\\s+' + fn + '\\s*\\(\\s*control\\s*\\)[\\s\\S]*?\\n\\}');
+    const m = MAIN.match(re);
+    assert.ok(m, `${fn} 未接收 control 参数`);
+    assert.ok(/return\s+true\s*;/.test(m[0]), `${fn} 缺少同步 return true（WPS 会弹 arguments error）`);
+  }
+  console.log('PASS 2d: 全部 onAction 回调接收 control 且同步 return true');
+
+  // 3. 执行全文校对（回调为同步壳，await 内部异步实现）
+  assert.strictEqual(typeof sandbox.__async.checkAllAsync, 'function', '缺少内部异步实现');
+  await sandbox.__async.checkAllAsync();
+  assert.ok(alertMsg.includes('检出 2 处'), '校对结果提示异常: ' + alertMsg);
+  console.log('PASS 3: 全文校对流程完成 -', alertMsg.split('\n')[0]);
+
+  // 4. 高亮与批注已生成
+  assert.strictEqual(highlights.length, 2, '高亮数应为 2，实际 ' + highlights.length);
+  assert.strictEqual(comments.length, 2, '批注数应为 2，实际 ' + comments.length);
+  assert.strictEqual(highlights[1].color, 6, 'error 应为红色 wdRed=6');
+  assert.strictEqual(highlights[0].color, 7, 'warning 应为黄色 wdYellow=7');
+  console.log('PASS 4: 高亮 2 处（红1/黄1）、批注 2 条');
+
+  // 5. 结果已推送任务窗格
+  const resultPost = posted.find(p => p[0] && p[0].type === 'PROOFREAD_RESULT');
+  assert.ok(resultPost, '未推送结果到任务窗格');
+  assert.strictEqual(resultPost[0].payload.issues.length, 2);
+  console.log('PASS 5: 结果已推送任务窗格');
+
+  // 6. 选区联动：点击高亮处触发 FOCUS_ISSUE
+  // 模拟 cachedIssues 已缓存，选区落在第 2 条
+  selectionHandler({ Range: { Start: 6 } });
+  const focusPost = posted.find(p => p[0] && p[0].type === 'FOCUS_ISSUE');
+  assert.ok(focusPost, '选区联动未触发 FOCUS_ISSUE');
+  console.log('PASS 6: 选区联动定位正常');
+
+  // 7. 清除标记（同时验证同步 return true）
+  assert.strictEqual(sandbox.OnClearMarks({ Id: 'btnClearMarks' }), true, 'OnClearMarks 未返回 true');
+  assert.ok(alertMsg.includes('已清除'), '清除提示异常');
+  console.log('PASS 7: 清除标记正常 -', alertMsg.split('\n')[0]);
+
+  // 8. 格式规范检查回调
+  assert.strictEqual(sandbox.OnCheckFormat({ Id: 'btnCheckFormat' }), true, 'OnCheckFormat 未返回 true');
+  assert.ok(alertMsg.includes('格式规范检查完成'), '格式检查提示异常: ' + alertMsg);
+  console.log('PASS 8: 格式规范检查回调正常');
+
+  console.log('\n全部 8 项断言通过。');
+})().catch(e => { console.error('FAIL:', e.message); process.exit(1); });

@@ -1,0 +1,17 @@
+{
+  "name": "wps-proofreader",
+  "version": "1.0.0",
+  "description": "WPS 文字标点与错别字校对助手",
+  "main": "public/index.html",
+  "scripts": {
+    "debug": "wpsjs debug",
+    "build": "wpsjs build",
+    "publish": "wpsjs publish"
+  },
+  "wpsjs": {
+    "name": "校对助手",
+    "type": "wps",
+    "framework": "none"
+  },
+  "license": "MIT"
+}
