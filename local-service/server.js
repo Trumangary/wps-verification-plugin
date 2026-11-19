@@ -22,7 +22,29 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.5.0';
+const SERVICE_VERSION = '1.5.1';
+
+/* ---------------- 日志落盘（服务全程无窗口后台运行） ----------------
+ * 控制台不可见时，状态与 AI 进度写入 local-service/service.log；
+ * 手动前台运行（stdout 是终端）时同时回显，便于排障。
+ * 日志超过 1MB 自动清空重写，避免无限增长。 */
+const LOG_PATH = path.join(__dirname, 'service.log');
+const LOG_MAX_BYTES = 1024 * 1024;
+function logLine(text) {
+  if (process.env.WPS_PROOFREADER_NOLOG === '1') return; // 测试环境不落盘
+  const line = (typeof text === 'string' ? text : String(text)) + '\n';
+  try {
+    let size = 0;
+    try { size = fs.statSync(LOG_PATH).size; } catch (e) { size = 0; }
+    if (size > LOG_MAX_BYTES) fs.writeFileSync(LOG_PATH, '');
+    fs.appendFileSync(LOG_PATH, `[${new Date().toLocaleString()}] ${line}`);
+  } catch (e) { /* 日志失败不影响服务 */ }
+}
+const _consoleLog = console.log.bind(console);
+console.log = function (...args) {
+  _consoleLog(...args);
+  logLine(args.map((a) => (typeof a === 'string' ? a : String(a))).join(' '));
+};
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {
@@ -345,6 +367,8 @@ const server = http.createServer(async (req, res) => {
       console.log(`[ai] ── 开始 AI 校对任务 ${jobId}（模型 ${FIXED_MODEL}）──`);
       let result;
       let progressLineOpen = false;
+      let lastBucket = -1;
+      let lastNote = '';
       try {
         result = await checkAI(parsed, aiConfig, function (info) {
           aiProgress = {
@@ -356,9 +380,18 @@ const server = http.createServer(async (req, res) => {
             note: info.note || '',
             at: Date.now(),
           };
-          // 单行实时刷新后台 AI 状态（\r 原地更新，心跳每 2 秒一次）
-          process.stdout.write(`\r[ai] 进度 ${String(aiProgress.percent).padStart(3)}%  ${aiProgress.note} `);
-          progressLineOpen = true;
+          // 后台无窗口：进度写入日志（每跨过 10% 或阶段文案变化记一行，避免刷屏）
+          const bucket = Math.floor(aiProgress.percent / 10);
+          if (bucket !== lastBucket || aiProgress.note !== lastNote) {
+            lastBucket = bucket;
+            lastNote = aiProgress.note;
+            logLine(`[ai] 进度 ${String(aiProgress.percent).padStart(3)}%  ${aiProgress.note}`);
+          }
+          // 前台手动运行时保留单行实时刷新
+          if (process.stdout.isTTY) {
+            process.stdout.write(`\r[ai] 进度 ${String(aiProgress.percent).padStart(3)}%  ${aiProgress.note} `);
+            progressLineOpen = true;
+          }
         });
       } finally {
         if (progressLineOpen) process.stdout.write('\n');
@@ -434,9 +467,9 @@ if (require.main === module) {
       execFile('tasklist', ['/FI', 'IMAGENAME eq wps.exe', '/NH'], { windowsHide: true }, (err, out) => resolve(isWpsRunningFromTasklist(err ? '' : out)));
     }),
     onExit: (reason) => {
-      console.log(`[server] ${reason}，服务自动退出（本窗口 5 秒后关闭；若退出失效，60 秒后强制关闭）`);
+      console.log(`[server] ${reason}，服务自动退出（后台静默运行，无窗口）；若退出失效，60 秒后强制关闭`);
       server.close(() => {});
-      // 延迟 5 秒退出让提示可读；不依赖 close 回调（keep-alive 连接可能拖延）
+      // 延迟 5 秒退出，给正在进行的响应收尾时间
       setTimeout(() => process.exit(0), 5000);
       // 关闭失效兜底：延迟一分钟强制退出
       setTimeout(() => process.exit(0), 60000);
@@ -451,6 +484,7 @@ if (require.main === module) {
       .filter((k, i, arr) => typeof k === 'string' && k.trim() && arr.indexOf(k) === i).length;
     console.log(`AI 补位: ${config.ai.enabled && keyCount ? `已配置（${keyCount} 个 Key，模型 ${FIXED_MODEL}）` : '未启用'}`);
     console.log('生命周期：随 Word 启停（wps.exe 关闭后自动退出，失效 1 分钟强制关闭）');
+    console.log(`运行模式：后台静默（无控制台窗口），状态与 AI 进度记录于 ${LOG_PATH}`);
   });
 }
 

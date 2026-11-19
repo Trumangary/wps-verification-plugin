@@ -2,7 +2,7 @@
 /**
  * register-host.js —— 注册/注销「随 Word 启停宿主」开机自启
  *
- * 宿主逻辑（local-service/host.js）：Word 启动 → 自动拉起校验服务（可见状态窗口）；
+ * 宿主逻辑（local-service/host.js）：Word 启动 → 后台隐藏拉起校验服务（无窗口）；
  * Word 关闭 → 服务自动退出（自动退出失效时宿主 1 分钟后强制关闭）。
  *
  * 注册方式（按顺序尝试，任一成功即完成；幂等）：
@@ -83,7 +83,8 @@ function register() {
   if (done.length) {
     console.log('注册完成（开机自动运行宿主）：');
     for (const d of done) console.log('  ' + d);
-    console.log('宿主逻辑：Word 启动 → 自动拉起校验服务（可见状态窗口）；Word 关闭 → 服务自动退出（失效 1 分钟强制关闭）。');
+    console.log('宿主逻辑：Word 启动 → 后台隐藏拉起校验服务（全程无窗口）；Word 关闭 → 服务自动退出（失效 1 分钟强制关闭）。');
+    console.log('服务状态与 AI 进度：local-service/service.log（或双击「查看后台状态.cmd」实时查看）。');
   } else {
     console.log('[提示] 开机自启注册未成功（可能被安全策略拦截）。宿主仍可立即启动（--now），本次登录会话内随 Word 启停有效；开机自启可在安全策略允许后重新运行本脚本注册。');
   }
@@ -100,10 +101,16 @@ function remove() {
 }
 
 function startNow() {
-  // 隐藏启动宿主（wscript 无窗口）；宿主单实例锁保证不重复
-  try {
-    spawn('wscript.exe', ['//B', '//Nologo', VBS], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  // 隐藏启动宿主：优先 wscript（零窗口）；被安全策略拦截时回退为 CREATE_NO_WINDOW 直启
+  const r = spawnSync('wscript.exe', ['//B', '//Nologo', VBS], { windowsHide: true, timeout: 15000 });
+  if (!r.error && r.status === 0) {
     console.log('宿主已隐藏启动（本地服务将随 Word 自动就绪）');
+    return;
+  }
+  try {
+    const child = spawn(NODE, [HOST], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    console.log('宿主已后台启动（无窗口；本地服务将随 Word 自动就绪）');
   } catch (e) {
     console.warn('宿主启动失败:', e.message);
   }

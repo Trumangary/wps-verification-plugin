@@ -4,12 +4,13 @@
  *
  * 职责：
  *  - 每秒检测 wps.exe（Word）：
- *      · 出现 → 以独立可见控制台窗口拉起校验服务 server.js（窗口实时显示后台 AI 状态）
+ *      · 出现 → 以完全隐藏方式拉起校验服务 server.js（无控制台窗口，CREATE_NO_WINDOW）
  *      · 消失 → 服务应自行退出（server.js 内有同样的生命周期检测）；
  *               若 1 分钟后服务仍在（关闭失效）→ taskkill 强制结束
  *  - 服务崩溃而 WPS 仍在 → 自动重新拉起
  *  - 单实例：host.lock（PID 锁），防止重复运行
- *  - 日志：local-service/host.log（追加，超过 256KB 自动截断重写）
+ *  - 日志：local-service/host.log（追加，超过 256KB 自动截断重写）；
+ *          服务自身日志：local-service/service.log
  *
  * 注册开机自启：node deploy/register-host.js（--remove 注销）
  */
@@ -69,20 +70,23 @@ function getServicePid() {
   });
 }
 
-/* ---------------- 拉起服务（独立可见窗口，显示 AI 状态） ---------------- */
+/* ---------------- 拉起服务（完全隐藏，无任何窗口） ----------------
+ * 直接以 CREATE_NO_WINDOW 启动 node 进程（不经 cmd start），因此不产生控制台窗口；
+ * 服务的状态与 AI 进度写入 local-service/service.log。
+ */
 function spawnService() {
-  // 与一键启动.cmd 同款：清代理变量后经 cmd start 新开控制台窗口
   const env = { ...process.env };
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy']) delete env[k];
   try {
-    spawn('cmd.exe', ['/c', `start "WPS校对服务" "${NODE}" "${SERVER}"`], {
+    const child = spawn(NODE, [SERVER], {
       cwd: PROJ,
       env,
       detached: true,
       stdio: 'ignore',
-      windowsHide: true,
-    }).unref();
-    log('已拉起校验服务（随 Word，可见状态窗口）');
+      windowsHide: true,   // Windows: CREATE_NO_WINDOW —— 不创建控制台窗口
+    });
+    child.unref();
+    log(`已拉起校验服务（后台隐藏，PID ${child.pid || '启动中'}）`);
   } catch (e) {
     log('拉起服务失败: ' + e.message);
   }

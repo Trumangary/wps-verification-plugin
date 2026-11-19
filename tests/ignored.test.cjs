@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
+process.env.WPS_PROOFREADER_NOLOG = '1'; // 测试不写 service.log
 const { server } = require('../local-service/server');
 
 const IGNORED_PATH = path.join(__dirname, '..', 'local-service', 'ignored.json');

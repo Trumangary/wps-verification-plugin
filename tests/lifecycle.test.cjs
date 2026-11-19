@@ -1,5 +1,6 @@
 'use strict';
 /** 生命周期绑定单元测试：wps.exe 检测解析 + 随 Word 启停退出逻辑（注入式，不依赖真实 tasklist）。 */
+process.env.WPS_PROOFREADER_NOLOG = '1'; // 测试不写 service.log
 const { isWpsRunningFromTasklist, startWpsLifecycle } = require('../local-service/server.js');
 
 let pass = 0, fail = 0;

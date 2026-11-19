@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const rules = require('../local-service/rules');
+process.env.WPS_PROOFREADER_NOLOG = '1'; // 测试不写 service.log
 const { textToParsed, handleCheck } = require('../local-service/server');
 
 function codes(text) { return rules.check(text).map(x => x.code); }
