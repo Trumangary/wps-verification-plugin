@@ -9,6 +9,9 @@
  *   POST /api/check-file    校验本地 docx 文件（传 path 或 base64）
  *   POST /api/ai            触发 AI 语义校对（需配置 apiKey）
  *   GET  /api/config        返回运行配置（是否启用 AI）
+ *   GET  /api/ignored       获取已忽略问题指纹清单
+ *   POST /api/ignored       批量加入忽略清单（按 规则+原文+上下文 生成指纹）
+ *   DELETE /api/ignored     清空忽略清单
  */
 
 const http = require('http');
@@ -19,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.2.0';
+const SERVICE_VERSION = '1.3.0';
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {
@@ -79,6 +82,44 @@ function loadConfig() {
 }
 
 const config = loadConfig();
+
+/* ---------------- 忽略清单（本地持久化，不入库） ----------------
+ * 指纹 = 规则码 + 原文 + 上下文前后各 10 字。
+ * 不使用 start 位置：文档增删后位置会漂移，上下文锚点才稳定。 */
+const IGNORED_PATH = path.join(__dirname, 'ignored.json');
+
+function loadIgnored() {
+  try {
+    const arr = JSON.parse(fs.readFileSync(IGNORED_PATH, 'utf8'));
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function saveIgnored(list) {
+  fs.writeFileSync(IGNORED_PATH, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function makeFingerprint(it) {
+  const code = String((it && (it.code || it.type)) || '');
+  const original = String((it && it.original) || '');
+  const ctx = String((it && it.context) || '');
+  let before = '', after = '';
+  if (original && ctx) {
+    const i = ctx.indexOf(original);
+    if (i >= 0) {
+      before = ctx.slice(0, i).slice(-10);
+      after = ctx.slice(i + original.length).slice(0, 10);
+    }
+  }
+  return [code, original, before, after].join('\u0001');
+}
+
+function filterIgnored(issues) {
+  const list = loadIgnored();
+  const set = new Set(list.map(x => x && x.fp).filter(Boolean));
+  return (issues || []).filter(it => !set.has(makeFingerprint(it)));
+}
+
 let lastActivity = Date.now();
 // 最近一次校对结果（供任务窗格在 postMessage 失效时轮询兜底）
 let lastResult = null;
@@ -90,7 +131,7 @@ let commandSeq = 0;
 
 function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 }
 
@@ -174,6 +215,42 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // 忽略清单：任务窗格忽略的问题在此持久化，供后续校对过滤
+    if (p === '/api/ignored' && req.method === 'GET') {
+      const items = loadIgnored();
+      return send(res, 200, { ok: true, count: items.length, items });
+    }
+
+    if (p === '/api/ignored' && req.method === 'POST') {
+      const body = await readBody(req);
+      const incoming = Array.isArray(body.items) ? body.items : (body.item ? [body.item] : []);
+      const list = loadIgnored();
+      const seen = new Set(list.map(x => x && x.fp).filter(Boolean));
+      let added = 0;
+      for (const it of incoming) {
+        if (!it || typeof it !== 'object') continue;
+        const fp = makeFingerprint(it);
+        if (!fp || seen.has(fp)) continue;
+        seen.add(fp);
+        list.push({
+          fp,
+          code: String(it.code || it.type || ''),
+          original: String(it.original || ''),
+          context: String(it.context || ''),
+          message: String(it.message || ''),
+          at: Date.now(),
+        });
+        added++;
+      }
+      if (added) saveIgnored(list);
+      return send(res, 200, { ok: true, added, count: list.length });
+    }
+
+    if (p === '/api/ignored' && req.method === 'DELETE') {
+      saveIgnored([]);
+      return send(res, 200, { ok: true, count: 0 });
+    }
+
     // 最近一次校对结果（任务窗格兜底通道）
     if (p === '/api/last-result' && req.method === 'GET') {
       return send(res, 200, { ok: true, result: lastResult });
@@ -218,8 +295,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '缺少 text' });
       const parsed = textToParsed(body.text);
-      const issues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
-      return send(res, 200, { ok: true, count: issues.length, issues, length: body.text.length });
+      const rawIssues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
+      const issues = filterIgnored(rawIssues);
+      return send(res, 200, { ok: true, count: issues.length, ignoredCount: rawIssues.length - issues.length, issues, length: body.text.length });
     }
 
     if (p === '/api/check-file' && req.method === 'POST') {
@@ -234,10 +312,12 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, { ok: false, error: '缺少 path 或 base64' });
       }
       const parsed = await parseDocx(buf);
-      const issues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
+      const rawIssues = await handleCheck(parsed, { enabledCodes: body.enabledCodes });
+      const issues = filterIgnored(rawIssues);
       return send(res, 200, {
         ok: true,
         count: issues.length,
+        ignoredCount: rawIssues.length - issues.length,
         issues,
         paragraphs: parsed.paragraphs.map(x => ({ index: x.index, start: x.start, end: x.end, text: x.text.slice(0, 60) })),
         length: parsed.fullText.length,
@@ -283,7 +363,15 @@ const server = http.createServer(async (req, res) => {
           at: Date.now(),
         };
       }
-      return send(res, 200, { ok: true, jobId, ...result });
+      const rawSuggestions = result.suggestions || [];
+      const suggestions = filterIgnored(rawSuggestions);
+      return send(res, 200, {
+        ok: true,
+        jobId,
+        ...result,
+        suggestions,
+        ignoredCount: rawSuggestions.length - suggestions.length,
+      });
     }
 
     return send(res, 404, { ok: false, error: '未知端点 ' + p });

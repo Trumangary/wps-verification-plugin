@@ -11,6 +11,9 @@ local-service/config.json
 # 本机私有配置（文档路径等）
 deploy/doc-path.txt
 
+# 忽略清单（用户本地校对偏好，不入库）
+local-service/ignored.json
+
 # 编辑器与系统文件
 .DS_Store
 Thumbs.db

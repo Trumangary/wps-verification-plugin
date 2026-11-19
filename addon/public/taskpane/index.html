@@ -37,6 +37,10 @@
     .card .no-sugg { color: #999; font-size: 12px; }
     .card .fixone { margin-top: 6px; font-size: 11px; padding: 3px 9px; }
     .card .fixone:disabled { border-color: #ccc; color: #bbb; cursor: not-allowed; background: #fafafa; }
+    .card .ignoreone { margin-top: 6px; margin-left: 4px; font-size: 11px; padding: 3px 9px; border-color: #999; color: #777; }
+    .card .ignoreone:hover { background: #777; color: #fff; }
+    .ignored-bar { font-size: 11px; color: #666; padding: 5px 12px; background: #faf6ee; border-bottom: 1px solid #eee; }
+    .ignored-bar button { font-size: 11px; padding: 2px 8px; margin-left: 6px; }
     .toolbar { padding: 8px 12px; background: #fff; border-bottom: 1px solid #eee; }
     .toolbar.actions { background: #f7f9fb; border-bottom: 1px solid #dde5ec; }
     button { font-family: inherit; font-size: 12px; padding: 5px 12px; margin-right: 6px; border: 1px solid #2b5d8a; background: #fff; color: #2b5d8a; border-radius: 3px; cursor: pointer; }
@@ -69,7 +73,12 @@
     <button id="sel-all">全选</button>
     <button id="sel-none">清空选择</button>
     <button id="fix-selected" class="primary">改正所选</button>
+    <button id="ignore-selected">忽略所选</button>
     <span class="filter-label" id="sel-count">已选 0 项</span>
+  </div>
+  <div class="ignored-bar" id="ignored-bar">
+    已忽略 <b id="ignored-count">0</b> 项（同类问题后续校对自动跳过）
+    <button id="ignored-clear">清空忽略清单</button>
   </div>
   <div class="stat" id="stat"></div>
   <div class="notice" id="notice"></div>
@@ -114,6 +123,7 @@
       const fixBtn = canFix(it)
         ? `<button class="fixone" data-fix="${idx}">改正</button>`
         : '';
+      const ignoreBtn = `<button class="ignoreone" data-ignore="${idx}">忽略</button>`;
       return `<div class="card ${cls}${clsChecked}" data-idx="${idx}" data-type="${esc(tp)}">
         <div class="top">
           <input type="checkbox" class="pick" data-pick="${idx}"${checked} title="选择此项" />
@@ -122,7 +132,7 @@
             <div>${orig}${arrow}</div>
             <div class="msg">${esc(it.message || '')}</div>
             ${ctx}
-            ${fixBtn}
+            ${fixBtn}${ignoreBtn}
           </div>
         </div>
       </div>`;
@@ -203,6 +213,12 @@
           submitFix([+btn.dataset.fix]);
         });
       });
+      document.querySelectorAll('.ignoreone').forEach(btn => {
+        btn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          submitIgnore([+btn.dataset.ignore]);
+        });
+      });
     }
 
     function updateSelCount() {
@@ -210,28 +226,66 @@
       document.getElementById('sel-count').textContent = '已选 ' + n + ' 项';
     }
 
-    function submitFix(indices) {
-      const fixable = indices.filter(i => canFix(allIssues[i]));
-      if (!fixable.length) { alert('所选问题没有可用的自动改正建议（格式类问题需手动调整）。'); return; }
+    function postJson(url, obj, onDone, onErr) {
       try {
         const x = new XMLHttpRequest();
-        x.open('POST', 'http://127.0.0.1:36666/api/command', true);
+        x.open('POST', url, true);
         x.timeout = 5000;
         x.setRequestHeader('Content-Type', 'application/json; charset=utf-8');
         x.onreadystatechange = function () {
           if (x.readyState !== 4) return;
-          const d = JSON.parse(x.responseText || '{}');
-          if (!d.ok) alert('提交改正失败：' + (d.error || '未知错误'));
+          let d = {};
+          try { d = JSON.parse(x.responseText || '{}'); } catch (e) {}
+          if (d.ok && onDone) onDone(d);
+          else if (!d.ok && onErr) onErr(d.error || '未知错误');
         };
-        x.send(JSON.stringify({ action: 'fix', indices: fixable }));
+        x.send(JSON.stringify(obj));
+      } catch (e) { if (onErr) onErr(e.message); }
+    }
+
+    function submitFix(indices) {
+      const fixable = indices.filter(i => canFix(allIssues[i]));
+      if (!fixable.length) { alert('所选问题没有可用的自动改正建议（格式类问题需手动调整）。'); return; }
+      postJson('http://127.0.0.1:36666/api/command', { action: 'fix', indices: fixable }, function () {
         document.getElementById('notice').style.display = 'block';
         document.getElementById('notice').textContent = '已提交 ' + fixable.length + ' 处改正，正在执行…';
-      } catch (e) { alert('提交改正失败：' + e.message); }
+      }, function (err) { alert('提交改正失败：' + err); });
+    }
+
+    /** 忽略：先写入指纹清单（后续校对自动过滤），再通过命令队列清除文档标记 */
+    function submitIgnore(indices) {
+      const valid = indices.filter(i => allIssues[i] && typeof allIssues[i] === 'object');
+      if (!valid.length) { alert('请先选择要忽略的问题。'); return; }
+      const items = valid.map(i => allIssues[i]);
+      postJson('http://127.0.0.1:36666/api/ignored', { items }, function (d) {
+        refreshIgnoredCount();
+        postJson('http://127.0.0.1:36666/api/command', { action: 'ignore', indices: valid }, function () {
+          document.getElementById('notice').style.display = 'block';
+          document.getElementById('notice').textContent = '已忽略 ' + valid.length + ' 项，正在清除标记…';
+        }, function (err) { alert('提交忽略命令失败：' + err); });
+      }, function (err) { alert('写入忽略清单失败：' + err); });
+    }
+
+    function refreshIgnoredCount() {
+      try {
+        const x = new XMLHttpRequest();
+        x.open('GET', 'http://127.0.0.1:36666/api/ignored', true);
+        x.timeout = 3000;
+        x.onreadystatechange = function () {
+          if (x.readyState === 4) {
+            try {
+              const d = JSON.parse(x.responseText || '{}');
+              if (d.ok) document.getElementById('ignored-count').textContent = d.count;
+            } catch (e) {}
+          }
+        };
+        x.send();
+      } catch (e) {}
     }
 
     // 按钮绑定
     document.getElementById('sel-all').addEventListener('click', () => {
-      visibleIssues().forEach(it => { if (canFix(it)) selected[allIssues.indexOf(it)] = true; });
+      visibleIssues().forEach(it => { selected[allIssues.indexOf(it)] = true; });
       render();
     });
     document.getElementById('sel-none').addEventListener('click', () => {
@@ -240,6 +294,29 @@
     });
     document.getElementById('fix-selected').addEventListener('click', () => {
       submitFix(Object.keys(selected).map(Number));
+    });
+    document.getElementById('ignore-selected').addEventListener('click', () => {
+      submitIgnore(Object.keys(selected).map(Number));
+    });
+    document.getElementById('ignored-clear').addEventListener('click', () => {
+      try {
+        const x = new XMLHttpRequest();
+        x.open('DELETE', 'http://127.0.0.1:36666/api/ignored', true);
+        x.timeout = 5000;
+        x.onreadystatechange = function () {
+          if (x.readyState === 4) {
+            try {
+              const d = JSON.parse(x.responseText || '{}');
+              if (d.ok) {
+                refreshIgnoredCount();
+                document.getElementById('notice').style.display = 'block';
+                document.getElementById('notice').textContent = '已清空忽略清单，重新校对即会显示所有问题。';
+              }
+            } catch (e) {}
+          }
+        };
+        x.send();
+      } catch (e) { alert('清空忽略清单失败：' + e.message); }
     });
 
     // 拖拽框选
@@ -285,7 +362,7 @@
           if (w < 3 && h < 3) return;
           if (cr.right >= bx && cr.left <= bx + w && cr.bottom >= by && cr.top <= by + h) {
             const idx = +card.dataset.idx;
-            if (canFix(allIssues[idx])) selected[idx] = true;
+            if (allIssues[idx]) selected[idx] = true;
           }
         });
         render();
@@ -366,6 +443,9 @@
       if (stat.fixed) {
         notice.style.display = 'block';
         notice.textContent = '已自动改正 ' + (stat.ok || 0) + ' 处' + (stat.fail ? '，失败 ' + stat.fail + ' 处' : '') + '。';
+      } else if (stat.ignored) {
+        notice.style.display = 'block';
+        notice.textContent = '已忽略 ' + (stat.ok || 0) + ' 项，同类问题后续校对自动跳过。';
       } else {
         notice.style.display = 'none';
       }
@@ -376,6 +456,8 @@
 
     pollResult();
     setInterval(pollResult, 1500);
+    refreshIgnoredCount();
+    setInterval(refreshIgnoredCount, 5000);
 
     window.addEventListener('message', e => {
       if (e.data && e.data.type === 'TASKPANE_READY') return;

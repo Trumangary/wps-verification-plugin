@@ -45,7 +45,7 @@ const mockDoc = {
   })(),
   Comments: {
     Count: 0,
-    Add(range, text) { const c = { range, Text: text, ShowTip: false, Delete() { const i = comments.indexOf(c); if (i >= 0) comments.splice(i, 1); mockDoc.Comments.Count = comments.length; } }; comments.push(c); this.Count++; return c; },
+    Add(range, text) { const c = { range, Range: { Start: range.start, End: range.end }, Text: text, ShowTip: false, Delete() { const i = comments.indexOf(c); if (i >= 0) comments.splice(i, 1); mockDoc.Comments.Count = comments.length; } }; comments.push(c); this.Count++; return c; },
     Item(i) { return comments[i - 1]; },
   },
   // 按文档真实内容返回片段，让漂移校验通过
@@ -90,6 +90,7 @@ function makeXHR() {
       else if (url.indexOf('/api/set-result') >= 0) obj = { ok: true, seq: 1 };
       else if (url.indexOf('/api/command') >= 0) obj = { ok: true, commands: [] };
       else if (url.indexOf('/api/ai/status') >= 0) obj = { ok: true, progress: { active: false, percent: 100, note: '完成' } };
+      else if (url.indexOf('/api/ignored') >= 0) obj = { ok: true, count: 0, items: [] };
       else obj = { ok: false };
       this.status = 200;
       this.responseText = JSON.stringify(obj);
@@ -211,5 +212,19 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(lastPost && lastPost[0].payload.stats && lastPost[0].payload.stats.fixed, '改正后应推送 fixed 标记');
   console.log('PASS 11: 修正命令处理后结果面板已刷新');
 
-  console.log('\n全部 11 项断言通过。');
+  // 12. 忽略命令：清除标记、保留原文、从列表移除、标记 ignored
+  await sandbox.__async.checkAllAsync();
+  const beforeText = mockDoc.Content.Text;
+  const beforeHl = highlights.length;
+  const beforeCm = comments.length;
+  sandbox.__async.handleIgnoreCommand({ action: 'ignore', indices: [0] });
+  assert.strictEqual(mockDoc.Content.Text, beforeText, '忽略不应修改原文');
+  assert.ok(highlights.length < beforeHl, '忽略应清除对应高亮');
+  assert.ok(comments.length < beforeCm, '忽略应删除对应批注');
+  const ignorePost = posted.filter(p => p[0] && p[0].type === 'PROOFREAD_RESULT').pop();
+  assert.ok(ignorePost && ignorePost[0].payload.stats && ignorePost[0].payload.stats.ignored, '忽略后应推送 ignored 标记');
+  assert.strictEqual(ignorePost[0].payload.issues.length, 1, '忽略后剩余 1 项');
+  console.log('PASS 12: 忽略命令 — 原文不变、标记清除、列表移除');
+
+  console.log('\n全部 12 项断言通过。');
 })().catch(e => { console.error('FAIL:', e.message); process.exit(1); });

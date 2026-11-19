@@ -361,6 +361,39 @@ function handleFixCommand(cmd) {
   }
 }
 
+/**
+ * 处理忽略命令：清除指定问题的批注与高亮（不改原文），从缓存移除并刷新面板。
+ * 指纹已由面板POST到 /api/ignored 持久化，后续校对会自动过滤同类问题。
+ */
+function handleIgnoreCommand(cmd) {
+  try {
+    const indices = (cmd && cmd.indices) || [];
+    const d = doc();
+    const doneSet = {};
+    let cleared = 0;
+    for (const idx of indices) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cachedIssues.length) continue;
+      const it = cachedIssues[idx];
+      try {
+        const found = locateRange(d, it);
+        if (found) {
+          removeCommentsInRange(d, found.start, found.end);
+          d.Range(found.start, found.end).HighlightColorIndex = 0;
+        }
+      } catch (e) { log('忽略清标记失败', idx, e.message); }
+      doneSet[idx] = true;
+      cleared++;
+    }
+    const remaining = cachedIssues.filter(function (_, i) { return !doneSet[i]; });
+    cachedIssues = remaining;
+    const mode = currentMode === 'ai' ? 'ai' : (currentMode === 'format' ? 'format' : 'rules');
+    pushToPane({ issues: remaining, mode: mode, stats: { ignored: true, ok: cleared, fail: 0 } });
+    log('ignore command done', { cleared, remaining: remaining.length });
+  } catch (e) {
+    log('ignore command error', e.message);
+  }
+}
+
 /** 轮询本地服务的命令队列；任务窗格通过HTTP提交修正请求，规避postMessage不可达 */
 function startCommandPolling() {
   if (commandTimer) return;
@@ -371,6 +404,7 @@ function startCommandPolling() {
         if (!d.ok || !d.commands || !d.commands.length) return;
         for (const cmd of d.commands) {
           if (cmd.action === 'fix') handleFixCommand(cmd);
+          else if (cmd.action === 'ignore') handleIgnoreCommand(cmd);
         }
       })
       .catch(function (e) { log('命令轮询失败', e.message); });
@@ -382,7 +416,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.2.0`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.3.0`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -556,7 +590,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.2.0\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查。\n新增：面板点选自动改正、仅高亮校对模式。`);
+  alert(`WPS 校对助手 v1.3.0\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查。\n新增：面板点选自动改正、仅高亮校对、忽略问题（同类自动跳过）。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */
@@ -631,4 +665,4 @@ window.OnAddinLoad = OnAddinLoad;
 window.onTaskPaneReady = onTaskPaneReady;
 
 // 供 Node harness 直接 await 异步实现（不影响 WPS 回调签名）
-window.__async = { checkAllAsync, checkHighlightAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand };
+window.__async = { checkAllAsync, checkHighlightAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand, handleIgnoreCommand };
