@@ -22,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.4.8';
+const SERVICE_VERSION = '1.4.9';
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {
@@ -186,7 +186,11 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${config.host}:${config.port}`);
   const p = url.pathname;
   lastActivity = Date.now();
-  console.log(`[req] ${req.method} ${p}  ${new Date().toLocaleTimeString()}`);
+  // 轮询/数据同步端点不打印，避免刷屏淹没 AI 状态；其余请求照常记录
+  //   GET /api/command(0.6s) /api/ai/status(0.7s) /api/last-result(1.5s) /api/ignored(5s) 与 POST /api/set-result 均为高频轮询
+  const isPoll = (req.method === 'GET' && (p === '/api/command' || p === '/api/ai/status' || p === '/api/last-result' || p === '/api/ignored'))
+    || (req.method === 'POST' && p === '/api/set-result');
+  if (!isPoll) console.log(`[req] ${req.method} ${p}  ${new Date().toLocaleTimeString()}`);
 
   try {
     if (p === '/ping' && req.method === 'GET') {
@@ -341,7 +345,9 @@ const server = http.createServer(async (req, res) => {
 
       const jobId = String(Date.now());
       aiProgress = { active: true, jobId, done: 0, total: 0, percent: 0, note: '任务已创建，正在准备…', at: Date.now() };
+      console.log(`[ai] ── 开始 AI 校对任务 ${jobId}（模型 ${FIXED_MODEL}）──`);
       let result;
+      let progressLineOpen = false;
       try {
         result = await checkAI(parsed, aiConfig, function (info) {
           aiProgress = {
@@ -353,8 +359,12 @@ const server = http.createServer(async (req, res) => {
             note: info.note || '',
             at: Date.now(),
           };
+          // 单行实时刷新后台 AI 状态（\r 原地更新，心跳每 2 秒一次）
+          process.stdout.write(`\r[ai] 进度 ${String(aiProgress.percent).padStart(3)}%  ${aiProgress.note} `);
+          progressLineOpen = true;
         });
       } finally {
+        if (progressLineOpen) process.stdout.write('\n');
         aiProgress = {
           ...aiProgress,
           active: false,
@@ -362,6 +372,9 @@ const server = http.createServer(async (req, res) => {
           note: 'AI 校对已完成，正在写入结果…',
           at: Date.now(),
         };
+        console.log(result
+          ? `[ai] ── 任务 ${jobId} 完成，共 ${(result.suggestions || []).length} 条建议 ──`
+          : `[ai] ── 任务 ${jobId} 异常结束 ──`);
       }
       const rawSuggestions = result.suggestions || [];
       const suggestions = filterIgnored(rawSuggestions);
@@ -386,9 +399,11 @@ if (config.idleTimeoutMinutes > 0) {
   const timer = setInterval(() => {
     const idleMs = Date.now() - lastActivity;
     if (idleMs > config.idleTimeoutMinutes * 60 * 1000) {
-      console.log(`[server] 空闲超过 ${config.idleTimeoutMinutes} 分钟，自动退出`);
+      console.log(`[server] 空闲超过 ${config.idleTimeoutMinutes} 分钟，自动退出（本窗口 5 秒后关闭）`);
       clearInterval(timer);
-      server.close(() => process.exit(0));
+      server.close(() => {});
+      // 延迟 5 秒退出，让控制台提示可读；不依赖 close 回调（keep-alive 连接可能拖延）
+      setTimeout(() => process.exit(0), 5000);
     }
   }, 60 * 1000);
   timer.unref();

@@ -22,12 +22,7 @@ exit /b 1
 echo [环境] Node: %NODE%
 echo.
 
-echo [1/2] 启动本地校验服务...
-set "SVCVER="
-for /f "usebackq tokens=*" %%V in (`curl -s http://127.0.0.1:36666/ping`) do set "SVCVER=%%V"
-echo %SVCVER% | findstr "1.4.8" >nul
-if not errorlevel 1 goto svcok
-echo       Old service detected, restarting...
+echo [1/2] 启动本地校验服务（新开可见控制台窗口，旧实例一律先停止）...
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":36666" ^| findstr "LISTENING"') do taskkill /f /pid %%P >nul 2>&1
 timeout /t 1 /nobreak >nul
 :startsvc
@@ -37,7 +32,7 @@ set "http_proxy="
 set "https_proxy="
 set "ALL_PROXY="
 set "all_proxy="
-start "WPS校对服务" /min "%NODE%" "%CD%\local-service\server.js"
+start "WPS校对服务" "%NODE%" "%CD%\local-service\server.js"
 set /a N=0
 :waitloop
 timeout /t 1 /nobreak >nul
