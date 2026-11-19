@@ -136,6 +136,11 @@ vm.runInContext(MAIN, sandbox);
   assert.strictEqual(sandbox.GetImage({ Id: 'unknown' }), '', '未知按钮应返回空串');
   console.log('PASS 1b: 6 个按钮各有专属图标，ribbon 使用 getImage 回调');
 
+  // 1c. 清除按钮名称为「清除校对标记」（v1.4.2 更名，防回归）
+  assert.ok(/id="btnClearMarks"[\s\S]{0,240}?label="清除校对标记"/.test(RIBBON), '清除按钮名称未改为「清除校对标记」');
+  assert.ok(!/label="清除高亮"/.test(RIBBON), 'ribbon.xml 仍残留旧按钮名「清除高亮」');
+  console.log('PASS 1c: 清除按钮名称为「清除校对标记」');
+
   // 2. 事件监听已注册
   assert.strictEqual(typeof selectionHandler, 'function', 'WindowSelectionChange 未注册');
   console.log('PASS 2: 选区变化监听已注册');
@@ -188,10 +193,10 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(focusPost, '选区联动未触发 FOCUS_ISSUE');
   console.log('PASS 6: 选区联动定位正常');
 
-  // 7. 清除标记（同时验证同步 return true）
+  // 7. 清除校对标记（同时验证同步 return true）
   assert.strictEqual(sandbox.OnClearMarks({ Id: 'btnClearMarks' }), true, 'OnClearMarks 未返回 true');
   assert.ok(alertMsg.includes('已清除'), '清除提示异常');
-  console.log('PASS 7: 清除标记正常 -', alertMsg.split('\n')[0]);
+  console.log('PASS 7: 清除校对标记正常 -', alertMsg.split('\n')[0]);
 
   // 8. 格式规范检查回调
   assert.strictEqual(sandbox.OnCheckFormat({ Id: 'btnCheckFormat' }), true, 'OnCheckFormat 未返回 true');

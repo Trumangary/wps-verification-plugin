@@ -44,7 +44,7 @@ function GetImage(control) {
   try {
     const id = control && control.Id;
     const rel = BUTTON_ICONS[id];
-    return rel ? `${SERVICE_BASE}/${rel}?v=1.4.1` : '';
+    return rel ? `${SERVICE_BASE}/${rel}?v=1.4.2` : '';
   } catch (e) { return ''; }
 }
 
@@ -245,7 +245,7 @@ function applyHighlights(issues) {
   return { ok, fail };
 }
 
-/** 清除全文校对高亮。整段 + 分块双保险，WPS 2019 对超长 Range 的一次性赋值可能失效。 */
+/** 清除全部校对标记（高亮着色）。整段 + 分块双保险，WPS 2019 对超长 Range 的一次性赋值可能失效。 */
 function clearMarks() {
   const d = doc();
   const errors = [];
@@ -369,7 +369,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.1`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.2`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -523,7 +523,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.4.1\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅，已取消每页22行）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.1：各功能按钮已配专属图标（须完全退出 WPS 后重启生效）。`);
+  alert(`WPS 校对助手 v1.4.2\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 8 类格式检查（正文固定行距28-32磅，已取消每页22行）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.2：「清除高亮」已更名为「清除校对标记」；各功能按钮均配专属图标（须完全退出 WPS 后重启生效）。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */
@@ -547,7 +547,7 @@ function OnClearMarks(control) {
       // 先刷新结果面板，再弹提示；alert 是模态的，会阻塞后续脚本
       pushToPane({ issues: [], mode: 'cleared', stats: { ok: 0, fail: 0 } });
       const info = lastClearInfo || {};
-      let msg = `已清除本插件添加的全部校对高亮（分块处理 ${n} 段）。本插件不使用批注，文档中其他批注未作改动。`;
+      let msg = `已清除全部校对标记（共处理 ${n} 段高亮着色）。本插件不使用批注，文档中其他批注未作改动。`;
       if (info.errors && info.errors.length) msg += '\n诊断：' + info.errors.slice(0, 2).join('；');
       alert(msg);
     } catch (e) { alert('清除失败：' + e.message); }

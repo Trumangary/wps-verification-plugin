@@ -23,10 +23,10 @@
                   onAction="OnCheckFormat"
                   supertip="检查标题/正文字体字号行距、层级标题、页码、落款、附件等会议文件格式"/>
           <button id="btnClearMarks"
-                  label="清除高亮"
+                  label="清除校对标记"
                   getImage="GetImage"
                   onAction="OnClearMarks"
-                  supertip="清除本文档所有校对高亮（不改动文档中的批注）"/>
+                  supertip="清除本文档全部校对标记（高亮着色），不改动文档中的批注"/>
           <separator id="sep1"/>
           <button id="btnPane"
                   label="结果面板"
