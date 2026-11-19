@@ -270,18 +270,98 @@ function clearMarks() {
 }
 
 /* ---------------------- 面板点选自动改正 ---------------------- */
+const CM_TO_PT_FIX = 28.3465;
+
 /**
- * 按面板给出的索引列表自动改正文本。
- * 从后往前处理，避免前面的替换导致后面位置漂移。
+ * 执行单条格式自动调整（fix 描述符由 format-check.js 提供）。
+ * kind: para（字体/字号/对齐/行距/首行缩进）、margin（页边距）、
+ *       footer（页脚"-1-"页码域）、insertParaBefore（段落前插空行）
+ */
+function applyFormatFix(d, it) {
+  const fix = it && it.fix;
+  if (!fix || !fix.kind) throw new Error('该项无自动调整方案');
+  if (fix.kind === 'para') {
+    if (typeof it.paraIndex !== 'number') throw new Error('缺少段落索引');
+    const p = d.Paragraphs.Item(it.paraIndex);
+    if (!p) throw new Error('段落 ' + it.paraIndex + ' 不存在');
+    if (fix.font) {
+      try { p.Range.Font.NameFarEast = fix.font; } catch (e) {}
+      try { p.Range.Font.Name = fix.font; } catch (e) {}
+      try { p.Range.Font.NameAscii = fix.font; } catch (e) {}
+    }
+    if (fix.size) { p.Range.Font.Size = fix.size; }
+    if (typeof fix.align === 'number') { p.Alignment = fix.align; }
+    if (typeof fix.lineRule === 'number') {
+      p.LineSpacingRule = fix.lineRule;
+      if (fix.lineSpacing) p.LineSpacing = fix.lineSpacing;
+    }
+    if (typeof fix.firstLineIndent === 'number') { p.FirstLineIndent = fix.firstLineIndent; }
+    // 清除该段校对高亮
+    try {
+      const s = p.Range.Start, e = p.Range.End;
+      if (e > s) d.Range(s, e).HighlightColorIndex = 0;
+    } catch (e) {}
+    return;
+  }
+  if (fix.kind === 'margin') {
+    let ps = null;
+    try { ps = d.PageSetup; } catch (e) {}
+    if (!ps) { try { ps = d.Sections.Item(1).PageSetup; } catch (e) {} }
+    if (!ps) throw new Error('PageSetup 不可用');
+    ps[fix.key] = Number(fix.cm) * CM_TO_PT_FIX;
+    return;
+  }
+  if (fix.kind === 'footer') {
+    const sec = d.Sections.Item(1);
+    const footer = sec.Footers.Item(1);
+    const fr = footer.Range;
+    fr.Text = '-1-';
+    try { fr.ParagraphFormat.Alignment = 1; } catch (e) {}
+    // 尝试把中间的 "1" 升级为 PAGE 域（多页文档自动编号）；失败则保留 "-1-" 文本
+    try {
+      const one = footer.Range;
+      one.Start = one.Start + 1;
+      one.End = one.End - 1;
+      one.Fields.Add(one, 33); // wdFieldPage = 33
+    } catch (e) { log('页码域降级为文本', e.message); }
+    return;
+  }
+  if (fix.kind === 'insertParaBefore') {
+    if (typeof it.paraIndex !== 'number') throw new Error('缺少段落索引');
+    const p = d.Paragraphs.Item(it.paraIndex);
+    if (!p) throw new Error('段落 ' + it.paraIndex + ' 不存在');
+    p.Range.InsertParagraphBefore();
+    return;
+  }
+  throw new Error('未知调整类型：' + fix.kind);
+}
+
+/**
+ * 按面板给出的索引列表自动改正。
+ * 文本类从后往前替换（避免位置漂移）；格式类不改文字位置，
+ * 插空行类会改变段落索引，放最末尾且按段落索引倒序执行。
  */
 function applyFixes(indices) {
   const d = doc();
   const list = (indices || []).filter(function (i) { return Number.isInteger(i) && i >= 0 && i < cachedIssues.length; });
-  // 按 start 倒序，文本替换不影响尚未处理的前文位置
-  list.sort(function (a, b) { return (cachedIssues[b].start || 0) - (cachedIssues[a].start || 0); });
+  const textList = [], fmtList = [];
+  for (const idx of list) {
+    const it = cachedIssues[idx];
+    if (it && it.type === 'format' && it.fix) fmtList.push(idx);
+    else textList.push(idx);
+  }
+  // 文本替换按 start 倒序，不影响尚未处理的前文位置
+  textList.sort(function (a, b) { return (cachedIssues[b].start || 0) - (cachedIssues[a].start || 0); });
+  // 格式调整：非插段在前；同类按段落索引倒序（插空行放最后，避免索引偏移）
+  fmtList.sort(function (a, b) {
+    const ka = cachedIssues[a].fix.kind === 'insertParaBefore' ? 1 : 0;
+    const kb = cachedIssues[b].fix.kind === 'insertParaBefore' ? 1 : 0;
+    if (ka !== kb) return ka - kb;
+    return (cachedIssues[b].paraIndex || 0) - (cachedIssues[a].paraIndex || 0);
+  });
   let ok = 0, fail = 0;
   const done = [];
-  for (const idx of list) {
+  for (const idx of textList) {
     const it = cachedIssues[idx];
     if (!it || typeof it.suggestion !== 'string' || it.suggestion === it.original) { fail++; continue; }
     if (typeof it.start !== 'number' || typeof it.end !== 'number') { fail++; continue; }
@@ -297,6 +377,17 @@ function applyFixes(indices) {
     } catch (e) {
       fail++;
       log('改正失败', idx, e.message);
+    }
+  }
+  for (const idx of fmtList) {
+    const it = cachedIssues[idx];
+    try {
+      applyFormatFix(d, it);
+      ok++;
+      done.push(idx);
+    } catch (e) {
+      fail++;
+      log('格式调整失败', idx, e.message);
     }
   }
   return { ok: ok, fail: fail, done: done };
@@ -373,7 +464,7 @@ function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.6`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.4.7`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -527,7 +618,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.4.6\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查（正文固定行距28-32磅；页边距上3.5/下3/左右2.5cm）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。`);
+  alert(`WPS 校对助手 v1.4.7\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查（正文固定行距28-32磅；页边距上3.5/下3/左右2.5cm）。\n标记方式：仅高亮着色、不写批注；支持面板点选自动改正、忽略问题（同类自动跳过）。\nv1.4.7：格式类问题支持自动调整（字体/字号/对齐/行距/页边距/页码/插空行），落款与成文时间仍需手动。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */
@@ -601,4 +692,4 @@ window.OnAddinLoad = OnAddinLoad;
 window.onTaskPaneReady = onTaskPaneReady;
 
 // 供 Node harness 直接 await 异步实现（不影响 WPS 回调签名）
-window.__async = { checkAllAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand, handleIgnoreCommand };
+window.__async = { checkAllAsync, checkAIAsync, aboutAsync, applyFixes, applyFormatFix, handleFixCommand, handleIgnoreCommand };

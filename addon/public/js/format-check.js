@@ -24,8 +24,21 @@
   var BODY_LINE_MAX = 32; // 正文固定行距上限（磅）
   var CM_TO_PT = 28.3465; // 1 厘米 = 28.3465 磅
   var MARGIN_TOL = 2;     // 页边距容差（磅，约 0.07cm，吸收 WPS 内部舍入）
+  // 自动调整目标字体（公文标准字体；名称写入文档不要求本机已安装）
+  var FIX_FONT_TITLE = '方正小标宋简体';
+  var FIX_FONT_BODY = '仿宋_GB2312';
+  var FIX_FONT_H1 = '黑体';
+  var FIX_FONT_H2 = '楷体_GB2312';
 
-  function issue(code, severity, message, paraIndex, start, end, detail) {
+  /**
+   * fix 描述符（供 main.js applyFormatFix 自动调整）：
+   *   { kind:'para', font?, size?, align?, lineRule?, lineSpacing?, firstLineIndent? } 段落样式
+   *   { kind:'margin', key, cm }                                  页边距
+   *   { kind:'footer' }                                           页脚"-1-"页码
+   *   { kind:'insertParaBefore' }                                 在目标段落前插空行
+   * 落款/成文时间内容需人工确定，不提供 fix。
+   */
+  function issue(code, severity, message, paraIndex, start, end, detail, fix, fixText) {
     return {
       type: 'format',
       severity: severity,
@@ -37,6 +50,8 @@
       end: typeof end === 'number' ? end : 0,
       original: '',
       suggestion: '',
+      fix: fix || null,
+      fixText: fixText || '',
     };
   }
 
@@ -114,26 +129,30 @@
       addIfKnown(issues, containsFont(title.name, '方正小标宋'),
         issue('FMT_TITLE_FONT', 'error', '标题应使用2号方正小标宋字体',
           title.index, title.start, Math.min(title.start + title.clean.length, title.end),
-          '实际字体：' + title.name));
+          '实际字体：' + title.name,
+          { kind: 'para', font: FIX_FONT_TITLE }, '设为' + FIX_FONT_TITLE));
     }
     if (title.size > 0) {
       addIfKnown(issues, near(title.size, FONT_SIZE_2),
         issue('FMT_TITLE_SIZE', 'error', '标题字号应为2号（22磅）',
           title.index, title.start, Math.min(title.start + title.clean.length, title.end),
-          '实际字号：' + title.size + '磅'));
+          '实际字号：' + title.size + '磅',
+          { kind: 'para', size: FONT_SIZE_2 }, '设为2号（22磅）'));
     }
     if (title.align >= 0) {
       addIfKnown(issues, title.align === ALIGN_CENTER,
         issue('FMT_TITLE_ALIGN', 'error', '标题应居中排版',
           title.index, title.start, Math.min(title.start + title.clean.length, title.end),
-          '实际对齐值：' + title.align));
+          '实际对齐值：' + title.align,
+          { kind: 'para', align: ALIGN_CENTER }, '居中'));
     }
     if (title.lineRule >= 0) {
       var ok = title.lineRule === LINE_EXACTLY && (!title.lineSpacing || near(title.lineSpacing, 32));
       addIfKnown(issues, ok,
         issue('FMT_TITLE_SPACING', 'error', '标题行间距应为固定值32磅',
           title.index, title.start, Math.min(title.start + title.clean.length, title.end),
-          '实际：规则' + title.lineRule + '，值' + title.lineSpacing));
+          '实际：规则' + title.lineRule + '，值' + title.lineSpacing,
+          { kind: 'para', lineRule: LINE_EXACTLY, lineSpacing: 32 }, '固定值32磅'));
     }
 
     // 标题与正文之间空一行
@@ -144,7 +163,8 @@
       for (var j = idx + 1; j < paras.length && isBlank(paras[j]); j++) blankCount++;
       addIfKnown(issues, blankCount >= 1,
         issue('FMT_TITLE_BLANK_LINE', 'warning', '标题与正文之间应空出一行',
-          next.index, next.start, next.start + 1, '实际空行数：' + blankCount));
+          next.index, next.start, next.start + 1, '实际空行数：' + blankCount,
+          { kind: 'insertParaBefore' }, '在正文前插入空行'));
     }
   }
 
@@ -167,13 +187,15 @@
       addIfKnown(issues, containsFont(body.name, '仿宋'),
         issue('FMT_BODY_FONT', 'error', '正文应使用3号仿宋体字',
           body.index, body.start, Math.min(body.start + body.clean.length, body.end),
-          '实际字体：' + body.name));
+          '实际字体：' + body.name,
+          { kind: 'para', font: FIX_FONT_BODY }, '设为' + FIX_FONT_BODY));
     }
     if (body.size > 0) {
       addIfKnown(issues, near(body.size, FONT_SIZE_3),
         issue('FMT_BODY_SIZE', 'error', '正文字号应为3号（16磅）',
           body.index, body.start, Math.min(body.start + body.clean.length, body.end),
-          '实际字号：' + body.size + '磅'));
+          '实际字号：' + body.size + '磅',
+          { kind: 'para', size: FONT_SIZE_3 }, '设为3号（16磅）'));
     }
     // 正文行距：固定值 28-32 磅之间均可
     if (body.lineRule >= 0) {
@@ -182,7 +204,8 @@
       addIfKnown(issues, okSpacing,
         issue('FMT_BODY_SPACING', 'error', '正文行间距应为固定值28-32磅',
           body.index, body.start, Math.min(body.start + body.clean.length, body.end),
-          '实际：规则' + body.lineRule + '，值' + body.lineSpacing + '磅'));
+          '实际：规则' + body.lineRule + '，值' + body.lineSpacing + '磅',
+          { kind: 'para', lineRule: LINE_EXACTLY, lineSpacing: 30 }, '固定值30磅（28-32均可）'));
     }
     // 已按要求取消“每页22行字”检查项。
   }
@@ -199,19 +222,22 @@
                /^[（(]\d+[)）]/.test(t)) { level = 2; expected = '楷体'; }
 
       if (!level) continue;
+      var fixFont = level === 1 ? FIX_FONT_H1 : FIX_FONT_H2;
       if (p.name) {
         addIfKnown(issues, containsFont(p.name, expected),
           issue(level === 1 ? 'FMT_H1_FONT' : 'FMT_H2_FONT', 'error',
             (level === 1 ? '一级标题' : '二级以下标题') + '应使用3号' + expected + '字',
             p.index, p.start, Math.min(p.start + t.length, p.end),
-            '实际字体：' + p.name));
+            '实际字体：' + p.name,
+            { kind: 'para', font: fixFont }, '设为' + fixFont));
       }
       if (p.size > 0) {
         addIfKnown(issues, near(p.size, FONT_SIZE_3),
           issue(level === 1 ? 'FMT_H1_SIZE' : 'FMT_H2_SIZE', 'error',
             (level === 1 ? '一级标题' : '二级以下标题') + '字号应为3号（16磅）',
             p.index, p.start, Math.min(p.start + t.length, p.end),
-            '实际字号：' + p.size + '磅'));
+            '实际字号：' + p.size + '磅',
+            { kind: 'para', size: FONT_SIZE_3 }, '设为3号（16磅）'));
       }
     }
   }
@@ -243,7 +269,8 @@
         issues.push(issue(m.code, 'error',
           '页边距' + m.label + '应为' + m.cm + 'cm',
           null, 0, 0,
-          '实际：' + (actual / CM_TO_PT).toFixed(2) + 'cm（' + actual.toFixed(1) + '磅）'));
+          '实际：' + (actual / CM_TO_PT).toFixed(2) + 'cm（' + actual.toFixed(1) + '磅）',
+          { kind: 'margin', key: m.key, cm: m.cm }, '设为' + m.cm + 'cm'));
       }
     }
   }
@@ -257,7 +284,8 @@
       var txt = footer.Range && footer.Range.Text || '';
       if (!/[-—–]\s*\d+\s*[-—–]/.test(String(txt))) {
         issues.push(issue('FMT_PAGE_NUMBER', 'warning', '页脚居中应插入"-1-"字样页码',
-          null, 0, 0, '页脚内容：' + cleanText(txt)));
+          null, 0, 0, '页脚内容：' + cleanText(txt),
+          { kind: 'footer' }, '页脚居中插入"-1-"页码（自动编号）'));
       }
     } catch (e) {}
   }
@@ -299,15 +327,18 @@
       if (!m) continue;
       if (p.name && !containsFont(p.name, '楷体')) {
         issues.push(issue('FMT_ATTACH_FONT', 'error', '附件首页"附件N"字样应使用3号楷体字',
-          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际字体：' + p.name));
+          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际字体：' + p.name,
+          { kind: 'para', font: FIX_FONT_H2 }, '设为' + FIX_FONT_H2));
       }
       if (p.size > 0 && !near(p.size, FONT_SIZE_3)) {
         issues.push(issue('FMT_ATTACH_SIZE', 'error', '附件首页"附件N"字号应为3号（16磅）',
-          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际字号：' + p.size + '磅'));
+          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际字号：' + p.size + '磅',
+          { kind: 'para', size: FONT_SIZE_3 }, '设为3号（16磅）'));
       }
       if (p.indent > 0) {
         issues.push(issue('FMT_ATTACH_INDENT', 'warning', '附件首页"附件N"应顶格（左对齐）',
-          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际首行缩进：' + p.indent));
+          p.index, p.start, Math.min(p.start + p.clean.length, p.end), '实际首行缩进：' + p.indent,
+          { kind: 'para', firstLineIndent: 0 }, '取消首行缩进、顶格'));
       }
     }
   }

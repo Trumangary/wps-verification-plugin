@@ -110,13 +110,21 @@
     };
 
     function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-    function canFix(it) { return it && typeof it.suggestion === 'string' && it.suggestion !== it.original && typeof it.start === 'number'; }
+    function canFix(it) {
+      if (!it) return false;
+      if (it.type === 'format') return !!it.fix;
+      return typeof it.suggestion === 'string' && it.suggestion !== it.original && typeof it.start === 'number';
+    }
 
     function cardHtml(it, idx) {
       const cls = it.severity === 'error' ? 'error' : (it.severity === 'warning' ? 'warning' : 'info');
       const tp = it.type || 'typo';
       const orig = it.original ? `<span class="orig">${esc(it.original)}</span>` : '';
-      const arrow = it.suggestion ? ' <span style="color:#999">→</span> <span class="sugg">${esc(it.suggestion)}</span>' : '<span class="no-sugg">（无自动改正建议）</span>';
+      const arrow = it.suggestion
+        ? ` <span style="color:#999">→</span> <span class="sugg">${esc(it.suggestion)}</span>`
+        : (it.type === 'format' && it.fix
+          ? ` <span style="color:#999">→</span> <span class="sugg">自动调整：${esc(it.fixText || '格式')}</span>`
+          : '<span class="no-sugg">（无自动改正建议）</span>');
       const ctx = it.context ? `<div class="ctx">…${esc(it.context)}…</div>` : '';
       const checked = selected[idx] ? ' checked' : '';
       const clsChecked = selected[idx] ? ' checked' : '';
@@ -245,7 +253,7 @@
 
     function submitFix(indices) {
       const fixable = indices.filter(i => canFix(allIssues[i]));
-      if (!fixable.length) { alert('所选问题没有可用的自动改正建议（格式类问题需手动调整）。'); return; }
+      if (!fixable.length) { alert('所选问题没有可用的自动改正方案（落款、成文时间等内容需手动确定）。'); return; }
       postJson('http://127.0.0.1:36666/api/command', { action: 'fix', indices: fixable }, function () {
         document.getElementById('notice').style.display = 'block';
         document.getElementById('notice').textContent = '已提交 ' + fixable.length + ' 处改正，正在执行…';

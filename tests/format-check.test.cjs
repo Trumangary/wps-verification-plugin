@@ -172,4 +172,45 @@ mc = marginCodes({ top: 3.5 * CM + 1.5, bottom: 3 * CM - 1.5, left: 2.5 * CM + 1
 assert.ok(!mc.some(c => c.indexOf('FMT_MARGIN') === 0), '容差内不应告警');
 console.log('PASS 8: 页边距检查（上3.5/下3/左右2.5cm）合规零告警、错误检出、不可读跳过、容差正常');
 
-console.log('\n全部 8 项格式检查断言通过。');
+// 场景8：自动调整描述符 fix 完整性（除落款/成文时间外均可自动调整）
+paras = [
+  para({ text: '通知\r', font: '宋体', size: 14, align: 0, lineRule: 1 }),                 // 标题全错
+  para({ text: '正文内容\r', font: '黑体', size: 14, lineRule: 0 }),                        // 正文全错
+  para({ text: '一、任务\r', font: '楷体', size: 14 }),                                     // H1 字体字号错
+  para({ text: '附件：1.方案\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '附件1\r', font: '宋体', size: 14, indent: 200 }),                           // 附件三项
+];
+issues = check(makeDoc(paras, '', 0, marginsOf(2.5, 3, 2.5, 2.5)));
+assert.strictEqual(issues.length, 16, '场景问题数应为 16，实际 ' + issues.length + '：' + issues.map(x => x.code).join(','));
+const MANUAL = ['FMT_SIGNATURE', 'FMT_DATE']; // 落款内容需人工确定
+for (const it of issues) {
+  if (MANUAL.indexOf(it.code) >= 0) {
+    assert.strictEqual(it.fix, null, it.code + ' 不应提供自动调整');
+  } else {
+    assert.ok(it.fix && it.fix.kind, it.code + ' 缺少 fix 描述符');
+    assert.ok(it.fixText, it.code + ' 缺少 fixText');
+  }
+}
+const byCode = {};
+for (const it of issues) byCode[it.code] = it;
+assert.strictEqual(byCode.FMT_TITLE_FONT.fix.kind, 'para');
+assert.ok(byCode.FMT_TITLE_FONT.fix.font.indexOf('方正小标宋') >= 0, '标题目标字体应含方正小标宋');
+assert.strictEqual(byCode.FMT_TITLE_SIZE.fix.size, 22);
+assert.strictEqual(byCode.FMT_TITLE_ALIGN.fix.align, 1);
+assert.strictEqual(byCode.FMT_TITLE_SPACING.fix.lineRule, 4);
+assert.strictEqual(byCode.FMT_TITLE_SPACING.fix.lineSpacing, 32);
+assert.strictEqual(byCode.FMT_TITLE_BLANK_LINE.fix.kind, 'insertParaBefore');
+assert.strictEqual(byCode.FMT_BODY_FONT.fix.font.indexOf('仿宋') >= 0, true);
+assert.strictEqual(byCode.FMT_BODY_SPACING.fix.lineRule, 4);
+assert.strictEqual(byCode.FMT_BODY_SPACING.fix.lineSpacing, 30);
+assert.strictEqual(byCode.FMT_H1_FONT.fix.font, '黑体');
+assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.kind, 'margin');
+assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.key, 'TopMargin');
+assert.strictEqual(byCode.FMT_MARGIN_TOP.fix.cm, 3.5);
+assert.strictEqual(byCode.FMT_PAGE_NUMBER.fix.kind, 'footer');
+assert.strictEqual(byCode.FMT_ATTACH_FONT.fix.kind, 'para');
+assert.strictEqual(byCode.FMT_ATTACH_SIZE.fix.size, 16);
+assert.strictEqual(byCode.FMT_ATTACH_INDENT.fix.firstLineIndent, 0);
+console.log('PASS 9: 自动调整描述符完整（16 项中 15 项可自动调整，落款/成文时间留手动）');
+
+console.log('\n全部 9 项格式检查断言通过。');

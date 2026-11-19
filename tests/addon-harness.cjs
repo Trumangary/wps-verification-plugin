@@ -259,5 +259,72 @@ vm.runInContext(MAIN, sandbox);
   assert.strictEqual(ignorePost[0].payload.issues.length, 1, '忽略后剩余 1 项');
   console.log('PASS 12: 忽略命令 — 原文不变、标记清除、列表移除');
 
-  console.log('\n全部 12 项断言通过。');
+  // 13. 格式类自动调整：applyFixes 对带 fix 的格式问题执行属性修改（v1.4.7）
+  const fmtLog = [];
+  function fmtPara(text, fontName, size, align, lineRule, lineSpacing, indent, start) {
+    const font = { NameFarEast: fontName, Name: fontName, NameAscii: fontName, Size: size };
+    return {
+      Range: {
+        Text: text, Start: start, End: start + text.length, Font: font,
+        InsertParagraphBefore() { fmtLog.push('insertParaBefore'); },
+      },
+      Alignment: align,
+      LineSpacingRule: lineRule,
+      LineSpacing: lineSpacing,
+      FirstLineIndent: indent,
+    };
+  }
+  const fmtParas = [
+    fmtPara('某某市经济运行汇报', '宋体', 14, 0, 0, 0, 0, 0),      // 标题：字体/字号/对齐/行距错
+    fmtPara('正文内容示例。', '黑体', 14, 0, 1, 12, 0, 20),        // 正文：字体/字号/行距错
+    fmtPara('一、总体情况', '楷体', 14, 0, 0, 0, 0, 40),           // 一级标题：字体/字号错
+  ];
+  mockDoc.Paragraphs = { Count: fmtParas.length, Item: (i) => fmtParas[i - 1] };
+  mockDoc.PageSetup = { TopMargin: 50, BottomMargin: 50, LeftMargin: 50, RightMargin: 50 };
+  const footerRange = {
+    _text: '（空）', Start: 0, End: 3,
+    ParagraphFormat: { Alignment: -1 },
+    Fields: { Add(r, t) { footerRange.fieldType = t; } },
+  };
+  Object.defineProperty(footerRange, 'Text', {
+    get() { return this._text; },
+    set(v) { this._text = String(v); this.Start = 0; this.End = this._text.length; },
+  });
+  mockDoc.Sections = { Count: 1, Item: () => ({ Footers: { Count: 1, Item: () => ({ Range: footerRange }) } }) };
+  assert.strictEqual(sandbox.OnCheckFormat({ Id: 'btnCheckFormat' }), true);
+  const fmtPost = posted.filter(p => p[0] && p[0].type === 'PROOFREAD_RESULT').pop();
+  const fmtIssues = fmtPost[0].payload.issues;
+  assert.strictEqual(fmtIssues.length, 16, '格式问题应为 16 项，实际 ' + fmtIssues.length);
+  for (const it of fmtIssues) {
+    if (it.code === 'FMT_SIGNATURE' || it.code === 'FMT_DATE') {
+      assert.strictEqual(it.fix, null, it.code + ' 不应提供自动调整');
+    } else {
+      assert.ok(it.fix && it.fix.kind, it.code + ' 缺少 fix 描述符');
+    }
+  }
+  const res13 = sandbox.__async.applyFixes(fmtIssues.map((_, i) => i));
+  assert.strictEqual(res13.ok, 15, '应自动调整 15 项，实际 ' + JSON.stringify(res13));
+  assert.strictEqual(res13.fail, 1, '落款类应为唯一手动项');
+  // 段落样式已修改
+  assert.strictEqual(fmtParas[0].Range.Font.NameFarEast, '方正小标宋简体', '标题字体未改');
+  assert.strictEqual(fmtParas[0].Range.Font.Size, 22, '标题字号未改');
+  assert.strictEqual(fmtParas[0].Alignment, 1, '标题未居中');
+  assert.strictEqual(fmtParas[0].LineSpacingRule, 4, '标题行距规则未改');
+  assert.strictEqual(fmtParas[0].LineSpacing, 32, '标题行距值未改');
+  assert.ok(String(fmtParas[1].Range.Font.NameFarEast).indexOf('仿宋') >= 0, '正文字体未改');
+  assert.strictEqual(fmtParas[1].Range.Font.Size, 16, '正文字号未改');
+  assert.strictEqual(fmtParas[1].LineSpacing, 30, '正文行距未改');
+  assert.strictEqual(fmtParas[2].Range.Font.NameFarEast, '黑体', '一级标题字体未改');
+  // 页边距已修改（cm→pt）
+  assert.ok(Math.abs(mockDoc.PageSetup.TopMargin - 3.5 * 28.3465) < 0.01, '上边距未改: ' + mockDoc.PageSetup.TopMargin);
+  assert.ok(Math.abs(mockDoc.PageSetup.LeftMargin - 2.5 * 28.3465) < 0.01, '左边距未改: ' + mockDoc.PageSetup.LeftMargin);
+  // 页脚已修改
+  assert.strictEqual(footerRange._text, '-1-', '页脚未改为-1-: ' + footerRange._text);
+  assert.strictEqual(footerRange.ParagraphFormat.Alignment, 1, '页脚未居中');
+  assert.strictEqual(footerRange.fieldType, 33, '未升级为 PAGE 域');
+  // 插空行已执行
+  assert.ok(fmtLog.indexOf('insertParaBefore') >= 0, '未插入空行');
+  console.log('PASS 13: 格式自动调整 — 段落样式/页边距/页码/插空行生效，落款类留手动');
+
+  console.log('\n全部 13 项断言通过。');
 })().catch(e => { console.error('FAIL:', e.message); process.exit(1); });
