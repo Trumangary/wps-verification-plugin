@@ -19,7 +19,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.1.0';
+const SERVICE_VERSION = '1.2.0';
 
 // 静态资源 MIME 与路径白名单（防止目录穿越）
 const MIME = {
@@ -84,6 +84,9 @@ let lastActivity = Date.now();
 let lastResult = null;
 // AI 校对进度（前端轮询展示，证明任务未卡死）
 let aiProgress = { active: false, jobId: null, done: 0, total: 0, percent: 0, note: '', at: 0 };
+// 修正命令队列：任务窗格提交 → 主加载项轮询执行（postMessage 在 WPS 2019 不可靠）
+let commandQueue = [];
+let commandSeq = 0;
 
 function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -174,6 +177,26 @@ const server = http.createServer(async (req, res) => {
     // 最近一次校对结果（任务窗格兜底通道）
     if (p === '/api/last-result' && req.method === 'GET') {
       return send(res, 200, { ok: true, result: lastResult });
+    }
+
+    // 修正命令：任务窗格提交，主加载项轮询领取并执行
+    if (p === '/api/command' && req.method === 'POST') {
+      const body = await readBody(req);
+      const action = String(body.action || '');
+      let indices = [];
+      if (Array.isArray(body.indices)) indices = body.indices.map(Number).filter(x => Number.isInteger(x) && x >= 0);
+      else if (typeof body.index === 'number' && body.index >= 0) indices = [body.index];
+      if (!indices.length) return send(res, 400, { ok: false, error: '缺少有效的 indices' });
+      commandSeq += 1;
+      const cmd = { id: commandSeq, action: action || 'fix', indices, at: Date.now() };
+      commandQueue.push(cmd);
+      return send(res, 200, { ok: true, id: cmd.id, queued: commandQueue.length });
+    }
+
+    if (p === '/api/command' && req.method === 'GET') {
+      const commands = commandQueue.slice();
+      commandQueue = [];
+      return send(res, 200, { ok: true, commands });
     }
 
     // AI 校对进度（前端轮询展示）

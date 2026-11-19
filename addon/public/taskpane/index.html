@@ -14,31 +14,43 @@
     .tab.active { color: #2b5d8a; border-bottom-color: #2b5d8a; font-weight: 600; }
     .tab .badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 3px; border-radius: 9px; background: #eee; color: #666; font-size: 11px; }
     .tab.active .badge { background: #2b5d8a; color: #fff; }
-    .content { padding: 8px; }
+    .content { padding: 8px; position: relative; }
     .panel { display: none; }
     .panel.active { display: block; }
     .empty { padding: 40px 10px; text-align: center; color: #999; }
-    .card { background: #fff; border: 1px solid #e2e2e2; border-left: 3px solid #ccc; border-radius: 4px; padding: 10px; margin-bottom: 8px; cursor: pointer; }
+    .card { background: #fff; border: 1px solid #e2e2e2; border-left: 3px solid #ccc; border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; user-select: none; }
     .card:hover { box-shadow: 0 2px 6px rgba(0,0,0,.08); }
     .card.error { border-left-color: #cc3c3c; }
     .card.warning { border-left-color: #e0a800; }
     .card.info { border-left-color: #5a9; }
     .card.focus { background: #fffbe6; }
+    .card.checked { border-color: #2b5d8a; background: #eef5fb; }
+    .card .top { display: flex; align-items: flex-start; gap: 6px; }
+    .card .pick { margin-top: 2px; width: 15px; height: 15px; flex: none; cursor: pointer; }
+    .card .body { flex: 1; min-width: 0; }
     .card .meta { font-size: 11px; color: #888; margin-bottom: 5px; display: flex; justify-content: space-between; }
     .card .type { display: inline-block; padding: 1px 6px; border-radius: 3px; background: #f0f0f0; color: #555; }
     .card .orig { color: #cc3c3c; text-decoration: line-through; }
     .card .sugg { color: #1a8a3a; font-weight: 600; }
     .card .msg { margin-top: 5px; color: #444; }
     .card .ctx { margin-top: 6px; padding: 5px 7px; background: #f7f7f7; color: #777; font-size: 12px; border-radius: 3px; }
+    .card .no-sugg { color: #999; font-size: 12px; }
+    .card .fixone { margin-top: 6px; font-size: 11px; padding: 3px 9px; }
+    .card .fixone:disabled { border-color: #ccc; color: #bbb; cursor: not-allowed; background: #fafafa; }
     .toolbar { padding: 8px 12px; background: #fff; border-bottom: 1px solid #eee; }
+    .toolbar.actions { background: #f7f9fb; border-bottom: 1px solid #dde5ec; }
     button { font-family: inherit; font-size: 12px; padding: 5px 12px; margin-right: 6px; border: 1px solid #2b5d8a; background: #fff; color: #2b5d8a; border-radius: 3px; cursor: pointer; }
     button:hover { background: #2b5d8a; color: #fff; }
+    button.primary { background: #2b5d8a; color: #fff; }
+    button.primary:hover { background: #1d4669; }
     .filter-label { font-size: 12px; color: #666; margin-right: 4px; }
     .stat { font-size: 12px; color: #666; padding: 8px 12px; background: #f0f6fb; }
+    .notice { display: none; font-size: 12px; color: #1a8a3a; padding: 7px 12px; background: #eaf7ee; border-bottom: 1px solid #cdebd6; }
     .progress { display: none; padding: 10px 12px; background: #fffbe6; border-bottom: 1px solid #f0e0a0; }
     .progress .pt { font-size: 12px; color: #8a6d00; margin-bottom: 6px; }
     .progress .bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; }
     .progress .fill { height: 100%; width: 0%; background: #e0a800; transition: width .3s ease; }
+    .selbox { position: absolute; border: 1px solid #2b5d8a; background: rgba(43,93,138,.12); pointer-events: none; z-index: 99; }
   </style>
 </head>
 <body>
@@ -53,7 +65,14 @@
     <button id="f-wording" class="flt">错别字/语病</button>
     <button id="f-format" class="flt">格式</button>
   </div>
+  <div class="toolbar actions">
+    <button id="sel-all">全选</button>
+    <button id="sel-none">清空选择</button>
+    <button id="fix-selected" class="primary">改正所选</button>
+    <span class="filter-label" id="sel-count">已选 0 项</span>
+  </div>
   <div class="stat" id="stat"></div>
+  <div class="notice" id="notice"></div>
   <div class="progress" id="progress">
     <div class="pt" id="progress-text">AI 校对中 0%</div>
     <div class="bar"><div class="fill" id="progress-fill"></div></div>
@@ -63,7 +82,7 @@
     <div class="tab" data-tab="category">分类 <span class="badge" id="b-cat">0</span></div>
     <div class="tab" data-tab="ai">AI 建议 <span class="badge" id="b-ai">0</span></div>
   </div>
-  <div class="content">
+  <div class="content" id="content">
     <div class="panel active" id="p-all"><div class="empty">点击「全文校对」开始</div></div>
     <div class="panel" id="p-category"></div>
     <div class="panel" id="p-ai"><div class="empty">点击「AI语义校对」获取建议</div></div>
@@ -73,33 +92,49 @@
     let allIssues = [];
     let currentMode = 'rules';
     let filter = 'all';
+    const selected = {};
+    let lastAnchorIdx = -1;
+    let lastSeq = 0;
 
     const typeNames = {
       punctuation: '标点', wording: '措辞/错别字', format: '格式', typo: '错别字', grammar: '语病'
     };
 
     function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function canFix(it) { return it && typeof it.suggestion === 'string' && it.suggestion !== it.original && typeof it.start === 'number'; }
 
     function cardHtml(it, idx) {
       const cls = it.severity === 'error' ? 'error' : (it.severity === 'warning' ? 'warning' : 'info');
       const tp = it.type || 'typo';
       const orig = it.original ? `<span class="orig">${esc(it.original)}</span>` : '';
-      const arrow = it.suggestion ? ' <span style="color:#999">→</span> <span class="sugg">${esc(it.suggestion)}</span>' : '';
+      const arrow = it.suggestion ? ' <span style="color:#999">→</span> <span class="sugg">${esc(it.suggestion)}</span>' : '<span class="no-sugg">（无自动改正建议）</span>';
       const ctx = it.context ? `<div class="ctx">…${esc(it.context)}…</div>` : '';
-      return `<div class="card ${cls}" data-idx="${idx}" data-type="${esc(tp)}">
-        <div class="meta"><span class="type">${esc(typeNames[tp] || tp)}</span><span>#${idx + 1} · 位置 ${it.start}</span></div>
-        <div>${orig}${arrow}</div>
-        <div class="msg">${esc(it.message || '')}</div>
-        ${ctx}
+      const checked = selected[idx] ? ' checked' : '';
+      const clsChecked = selected[idx] ? ' checked' : '';
+      const fixBtn = canFix(it)
+        ? `<button class="fixone" data-fix="${idx}">改正</button>`
+        : '';
+      return `<div class="card ${cls}${clsChecked}" data-idx="${idx}" data-type="${esc(tp)}">
+        <div class="top">
+          <input type="checkbox" class="pick" data-pick="${idx}"${checked} title="选择此项" />
+          <div class="body">
+            <div class="meta"><span class="type">${esc(typeNames[tp] || tp)}</span><span>#${idx + 1} · 位置 ${it.start}</span></div>
+            <div>${orig}${arrow}</div>
+            <div class="msg">${esc(it.message || '')}</div>
+            ${ctx}
+            ${fixBtn}
+          </div>
+        </div>
       </div>`;
     }
 
+    function visibleIssues() {
+      return allIssues.filter(x => filter === 'all' || x.type === filter || (filter === 'wording' && (x.type === 'wording' || x.type === 'typo' || x.type === 'grammar')));
+    }
+
     function render() {
-      const filtered = allIssues.filter(x => filter === 'all' || x.type === filter || (filter === 'wording' && (x.type === 'wording' || x.type === 'typo' || x.type === 'grammar')));
-      // Tab 全部
-      const pa = document.getElementById('p-all');
-      pa.innerHTML = filtered.length ? filtered.map(cardHtml).join('') : '<div class="empty">当前筛选无结果</div>';
-      // Tab 分类：按 type 分组
+      const filtered = visibleIssues();
+      document.getElementById('p-all').innerHTML = filtered.length ? filtered.map(cardHtml).join('') : '<div class="empty">当前筛选无结果</div>';
       const groups = {};
       for (const it of filtered) { (groups[it.type] = groups[it.type] || []).push(it); }
       let gh = '';
@@ -108,36 +143,154 @@
         gh += list.map(it => cardHtml(it, allIssues.indexOf(it))).join('');
       }
       document.getElementById('p-category').innerHTML = gh || '<div class="empty">无结果</div>';
-      // Tab AI
       const ai = allIssues.filter(x => x.code === 'AI_SUGGESTION');
       document.getElementById('p-ai').innerHTML = ai.length ? ai.map(it => cardHtml(it, allIssues.indexOf(it))).join('') : '<div class="empty">本次未执行 AI 校对</div>';
-      // 徽标
       document.getElementById('b-all').textContent = allIssues.length;
       document.getElementById('b-cat').textContent = Object.keys(groups).length;
       document.getElementById('b-ai').textContent = ai.length;
-      // 统计
       const err = allIssues.filter(x => x.severity === 'error').length;
       document.getElementById('stat').textContent = `共 ${allIssues.length} 处：错误 ${err}，提示 ${allIssues.length - err}`;
       bindCards();
+      updateSelCount();
+    }
+
+    function focusDoc(it, el) {
+      if (window.wps && wps.Application && wps.Application.ActiveDocument) {
+        try {
+          const d = wps.Application.ActiveDocument;
+          d.Range(it.start, it.end).Select();
+        } catch (e) {}
+      }
+      if (el) {
+        document.querySelectorAll('.card').forEach(x => x.classList.remove('focus'));
+        el.classList.add('focus');
+      }
+    }
+
+    function togglePick(idx, el) {
+      if (selected[idx]) delete selected[idx]; else selected[idx] = true;
+      if (el) el.classList.toggle('checked', !!selected[idx]);
+      const cb = el && el.querySelector('.pick');
+      if (cb) cb.checked = !!selected[idx];
+      lastAnchorIdx = idx;
+      updateSelCount();
     }
 
     function bindCards() {
       document.querySelectorAll('.card').forEach(el => {
-        el.addEventListener('click', () => {
-          const idx = +el.dataset.idx;
-          const it = allIssues[idx];
-          if (window.wps && wps.Application && wps.Application.ActiveDocument) {
-            try {
-              const d = wps.Application.ActiveDocument;
-              const r = d.Range(it.start, it.end);
-              r.Select();
-            } catch (e) {}
+        const idx = +el.dataset.idx;
+        const cb = el.querySelector('.pick');
+        if (cb) {
+          cb.addEventListener('click', ev => {
+            ev.stopPropagation();
+            togglePick(idx, el);
+          });
+        }
+        el.addEventListener('click', ev => {
+          if (ev.shiftKey && lastAnchorIdx >= 0) {
+            // Shift 范围勾选
+            const lo = Math.min(lastAnchorIdx, idx), hi = Math.max(lastAnchorIdx, idx);
+            for (let i = lo; i <= hi; i++) if (allIssues[i]) selected[i] = true;
+            render();
+            return;
           }
-          document.querySelectorAll('.card').forEach(x => x.classList.remove('focus'));
-          el.classList.add('focus');
+          focusDoc(allIssues[idx], el);
+        });
+      });
+      document.querySelectorAll('.fixone').forEach(btn => {
+        btn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          submitFix([+btn.dataset.fix]);
         });
       });
     }
+
+    function updateSelCount() {
+      const n = Object.keys(selected).filter(k => selected[k]).length;
+      document.getElementById('sel-count').textContent = '已选 ' + n + ' 项';
+    }
+
+    function submitFix(indices) {
+      const fixable = indices.filter(i => canFix(allIssues[i]));
+      if (!fixable.length) { alert('所选问题没有可用的自动改正建议（格式类问题需手动调整）。'); return; }
+      try {
+        const x = new XMLHttpRequest();
+        x.open('POST', 'http://127.0.0.1:36666/api/command', true);
+        x.timeout = 5000;
+        x.setRequestHeader('Content-Type', 'application/json; charset=utf-8');
+        x.onreadystatechange = function () {
+          if (x.readyState !== 4) return;
+          const d = JSON.parse(x.responseText || '{}');
+          if (!d.ok) alert('提交改正失败：' + (d.error || '未知错误'));
+        };
+        x.send(JSON.stringify({ action: 'fix', indices: fixable }));
+        document.getElementById('notice').style.display = 'block';
+        document.getElementById('notice').textContent = '已提交 ' + fixable.length + ' 处改正，正在执行…';
+      } catch (e) { alert('提交改正失败：' + e.message); }
+    }
+
+    // 按钮绑定
+    document.getElementById('sel-all').addEventListener('click', () => {
+      visibleIssues().forEach(it => { if (canFix(it)) selected[allIssues.indexOf(it)] = true; });
+      render();
+    });
+    document.getElementById('sel-none').addEventListener('click', () => {
+      Object.keys(selected).forEach(k => delete selected[k]);
+      render();
+    });
+    document.getElementById('fix-selected').addEventListener('click', () => {
+      submitFix(Object.keys(selected).map(Number));
+    });
+
+    // 拖拽框选
+    (function dragSelect() {
+      const content = document.getElementById('content');
+      let dragging = false, sx = 0, sy = 0, box = null;
+      content.addEventListener('mousedown', ev => {
+        if (ev.button !== 0) return;
+        if (ev.target.closest('.card') || ev.target.closest('button') || ev.target.closest('input')) return;
+        dragging = true;
+        const r = content.getBoundingClientRect();
+        sx = ev.clientX - r.left; sy = ev.clientY - r.top;
+        box = document.createElement('div'); box.className = 'selbox';
+        content.appendChild(box);
+        ev.preventDefault();
+      });
+      document.addEventListener('mousemove', ev => {
+        if (!dragging || !box) return;
+        const r = content.getBoundingClientRect();
+        const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
+        const x = Math.min(sx, cx), y = Math.min(sy, cy);
+        const w = Math.abs(cx - sx), h = Math.abs(cy - sy);
+        box.style.left = x + 'px'; box.style.top = y + 'px';
+        box.style.width = w + 'px'; box.style.height = h + 'px';
+        const bx = r.left + x, by = r.top + y;
+        document.querySelectorAll('.card').forEach(card => {
+          const cr = card.getBoundingClientRect();
+          if (cr.right >= bx && cr.left <= bx + w && cr.bottom >= by && cr.top <= by + h) card.classList.add('checked');
+          else if (!selected[+card.dataset.idx]) card.classList.remove('checked');
+        });
+      });
+      document.addEventListener('mouseup', ev => {
+        if (!dragging) return;
+        dragging = false;
+        if (box) { if (box.parentNode) box.parentNode.removeChild(box); box = null; }
+        const r = content.getBoundingClientRect();
+        const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
+        const x = Math.min(sx, cx), y = Math.min(sy, cy);
+        const w = Math.abs(cx - sx), h = Math.abs(cy - sy);
+        const bx = r.left + x, by = r.top + y;
+        document.querySelectorAll('.card').forEach(card => {
+          const cr = card.getBoundingClientRect();
+          if (w < 3 && h < 3) return;
+          if (cr.right >= bx && cr.left <= bx + w && cr.bottom >= by && cr.top <= by + h) {
+            const idx = +card.dataset.idx;
+            if (canFix(allIssues[idx])) selected[idx] = true;
+          }
+        });
+        render();
+      });
+    })();
 
     // Tab 切换
     document.querySelectorAll('.tab').forEach(tab => {
@@ -158,15 +311,14 @@
       });
     });
 
-    // 通知主加载项：窗格脚本已就绪，可接收结果（解决首次推送丢失）
+    // 通知主加载项：窗格脚本已就绪
     try {
       if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
         window.parent.postMessage({ type: 'TASKPANE_READY' }, '*');
       }
     } catch (e) {}
 
-    // 结果兜底：轮询本地服务的最近结果。postMessage 在旧版 WPS 任务窗格中可能不可达。
-    var lastSeq = 0;
+    // 轮询本地服务的最近结果（postMessage 在旧版 WPS 中不可达）
     function pollResult() {
       try {
         var x = new XMLHttpRequest();
@@ -202,6 +354,7 @@
       allIssues = payload.issues || [];
       currentMode = payload.mode;
       var stat = payload.stats || {};
+      Object.keys(selected).forEach(k => delete selected[k]);
       if (currentMode === 'ai') {
         var t = document.querySelector('.tab[data-tab="ai"]');
         if (t) t.click();
@@ -209,16 +362,21 @@
       document.getElementById('subtitle').textContent = currentMode === 'ai' ? 'AI 语义校对'
         : currentMode === 'cleared' ? '已清除标记' : '本地规则校对';
       render();
-      if (currentMode !== 'ai' && typeof stat.ok === 'number') {
+      const notice = document.getElementById('notice');
+      if (stat.fixed) {
+        notice.style.display = 'block';
+        notice.textContent = '已自动改正 ' + (stat.ok || 0) + ' 处' + (stat.fail ? '，失败 ' + stat.fail + ' 处' : '') + '。';
+      } else {
+        notice.style.display = 'none';
+      }
+      if (typeof stat.ok === 'number' && !stat.fixed) {
         document.getElementById('stat').textContent += ' · 已标记 ' + stat.ok + ' 处' + (stat.fail ? '，未标记 ' + stat.fail + ' 处' : '');
       }
     }
 
-    // 立即拉取一次，之后每 1.5 秒轮询
     pollResult();
     setInterval(pollResult, 1500);
 
-    // 接收主加载项推送的结果
     window.addEventListener('message', e => {
       if (e.data && e.data.type === 'TASKPANE_READY') return;
       const d = e.data;

@@ -3,7 +3,7 @@
  * 目标：WPS 2019 专业增强版（11.8.6.11825）
  *
  * 暴露给 ribbon.xml onAction 的全局函数：
- *   OnCheckAll, OnCheckAI, OnClearMarks, OnTogglePane, OnAbout
+ *   OnCheckAll, OnCheckHighlight, OnCheckAI, OnCheckFormat, OnClearMarks, OnTogglePane, OnAbout
  *
  * 【关键约束】WPS 2019 的 ribbon onAction 回调必须同步执行且不返回 Promise；
  * 回调调用栈内若出现异步/Promise 桥接异常，WPS 会捕获并弹
@@ -17,6 +17,8 @@ let taskPane = null;
 let cachedIssues = [];
 let pendingPayload = null;
 let lastClearInfo = null;
+let commandTimer = null;
+let currentMode = 'rules';
 // 新版批注带唯一令牌；旧版兼容匹配半角/全角冒号两种前缀
 const MARK_PREFIX = '[校对助手] 校对：';
 const LEGACY_MARKERS = ['校对:', '校对：'];
@@ -187,8 +189,10 @@ function locateRange(d, it) {
   return best;
 }
 
-function applyHighlights(issues) {
+/** options.withComments=false 时只高亮、不加批注（仅高亮校对模式） */
+function applyHighlights(issues, options) {
   const d = doc();
+  const withComments = !options || options.withComments !== false;
   let ok = 0, fail = 0;
   const used = {};
   for (const it of issues) {
@@ -213,7 +217,7 @@ function applyHighlights(issues) {
       }
       const range = d.Range(found.start, found.end);
       range.HighlightColorIndex = it.severity === 'error' ? HL_RED : HL_YELLOW;
-      if (it.suggestion || it.message) {
+      if (withComments && (it.suggestion || it.message)) {
         let body = it.message || '校对建议';
         if (it.suggestion) body += `\n建议：${it.suggestion}`;
         try {
@@ -287,12 +291,98 @@ function clearMarks() {
   return n;
 }
 
+/* ---------------------- 面板点选自动改正 ---------------------- */
+/** 删除指定区间内的插件批注，避免改正后残留旧批注 */
+function removeCommentsInRange(d, start, end) {
+  let n = 0;
+  try {
+    for (let i = d.Comments.Count + 1; i >= 0; i--) {
+      let c = null;
+      try { c = d.Comments.Item(i); } catch (e) { continue; }
+      if (!c) continue;
+      if (!isProofreadComment(readCommentText(c))) continue;
+      let cs = null, ce = null;
+      try { cs = c.Range && c.Range.Start; ce = c.Range && c.Range.End; } catch (e) {}
+      // 位置不可读时保守保留，避免误删用户批注
+      if (typeof cs !== 'number' || typeof ce !== 'number') continue;
+      if (cs >= start && ce <= end) { try { c.Delete(); n++; } catch (e) {} }
+    }
+  } catch (e) {}
+  return n;
+}
+
+/**
+ * 按面板给出的索引列表自动改正文本。
+ * 从后往前处理，避免前面的替换导致后面位置漂移。
+ */
+function applyFixes(indices) {
+  const d = doc();
+  const list = (indices || []).filter(function (i) { return Number.isInteger(i) && i >= 0 && i < cachedIssues.length; });
+  // 按 start 倒序，文本替换不影响尚未处理的前文位置
+  list.sort(function (a, b) { return (cachedIssues[b].start || 0) - (cachedIssues[a].start || 0); });
+  let ok = 0, fail = 0;
+  const done = [];
+  for (const idx of list) {
+    const it = cachedIssues[idx];
+    if (!it || typeof it.suggestion !== 'string' || it.suggestion === it.original) { fail++; continue; }
+    if (typeof it.start !== 'number' || typeof it.end !== 'number') { fail++; continue; }
+    try {
+      const found = locateRange(d, it);
+      if (!found) { fail++; continue; }
+      if ((d.Range(found.start, found.end).Text || '') !== String(it.original)) { fail++; continue; }
+      removeCommentsInRange(d, found.start, found.end);
+      const range = d.Range(found.start, found.end);
+      range.HighlightColorIndex = 0;
+      range.Text = it.suggestion;
+      ok++;
+      done.push(idx);
+    } catch (e) {
+      fail++;
+      log('改正失败', idx, e.message);
+    }
+  }
+  return { ok: ok, fail: fail, done: done };
+}
+
+/** 处理来自任务窗格的修正命令，执行后刷新结果面板 */
+function handleFixCommand(cmd) {
+  try {
+    const indices = (cmd && cmd.indices) || [];
+    const res = applyFixes(indices);
+    const doneSet = {};
+    res.done.forEach(function (i) { doneSet[i] = true; });
+    const remaining = cachedIssues.filter(function (_, i) { return !doneSet[i]; });
+    cachedIssues = remaining;
+    const mode = currentMode === 'ai' ? 'ai' : (currentMode === 'format' ? 'format' : 'rules');
+    pushToPane({ issues: remaining, mode: mode, stats: { ok: res.ok, fail: res.fail, fixed: true } });
+    log('fix command done', res);
+  } catch (e) {
+    log('fix command error', e.message);
+  }
+}
+
+/** 轮询本地服务的命令队列；任务窗格通过HTTP提交修正请求，规避postMessage不可达 */
+function startCommandPolling() {
+  if (commandTimer) return;
+  commandTimer = setInterval(function () {
+    httpGet(`${SERVICE_BASE}/api/command`, 3000)
+      .then(function (r) { return parseJson(r.text); })
+      .then(function (d) {
+        if (!d.ok || !d.commands || !d.commands.length) return;
+        for (const cmd of d.commands) {
+          if (cmd.action === 'fix') handleFixCommand(cmd);
+        }
+      })
+      .catch(function (e) { log('命令轮询失败', e.message); });
+  }, 600);
+}
+
 /* ---------------------- 任务窗格 ---------------------- */
 function togglePane() {
   if (taskPane) {
     try { taskPane.Visible = !taskPane.Visible; } catch (e) {}
   } else {
-    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.1.0`;
+    const url = `${SERVICE_BASE}/addon/taskpane/index.html?v=1.2.0`;
     taskPane = wps.CreateTaskPane(url);
     try { taskPane.Width = 340; } catch (e) {}
     try { taskPane.Visible = true; } catch (e) {}
@@ -303,6 +393,7 @@ function togglePane() {
  *  同时写入本地服务的 /api/set-result，供窗格轮询兜底（postMessage 在旧版 WPS 中不可靠）。 */
 function pushToPane(payload) {
   cachedIssues = payload.issues || [];
+  if (payload.mode) currentMode = payload.mode;
   pendingPayload = payload;
   if (!taskPane || !taskPane.Visible) togglePane();
   deliverPending(0);
@@ -362,6 +453,26 @@ async function checkAllAsync() {
     const res = applyHighlights(data.issues);
     pushToPane({ issues: data.issues, mode: 'rules', stats: res });
     alert(`全文校对完成。\n\n检出 ${data.count} 处问题，成功标记 ${res.ok} 处${res.fail ? `，${res.fail} 处因位置漂移未标记` : ''}。\n详细列表见「结果面板」。`);
+  } catch (e) {
+    alert('校对失败：' + e.message);
+    log(e);
+  }
+}
+
+/** 仅高亮校对：与全文校对同一规则集，但不添加任何批注 */
+async function checkHighlightAsync() {
+  try {
+    if (!(await ensureService())) return;
+    const text = getDocumentText();
+    if (!text || text.length < 2) { alert('文档为空，无需校对。'); return; }
+    clearMarks();
+    const r = await httpPostJson(`${SERVICE_BASE}/api/check-text`, { text }, 60000);
+    if (r.status < 200 || r.status >= 300) throw new Error('服务返回 HTTP ' + r.status);
+    const data = parseJson(r.text);
+    if (!data.ok) throw new Error(data.error || '服务返回错误');
+    const res = applyHighlights(data.issues, { withComments: false });
+    pushToPane({ issues: data.issues, mode: 'rules', stats: res });
+    alert(`仅高亮校对完成。\n\n检出 ${data.count} 处问题，成功标记 ${res.ok} 处${res.fail ? `，${res.fail} 处因位置漂移未标记` : ''}。\n未添加批注，问题详情见右侧结果面板。`);
   } catch (e) {
     alert('校对失败：' + e.message);
     log(e);
@@ -445,7 +556,7 @@ async function aboutAsync() {
       svc = `在线（端口 ${c.config.port}，AI ${c.config.aiEnabled ? '已配置' : '未启用'}）`;
     } catch (e) { svc = '在线'; }
   }
-  alert(`WPS 校对助手 v1.1.0\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查。`);
+  alert(`WPS 校对助手 v1.2.0\n\n目标版本：WPS 2019 专业增强版\n规则引擎：本地 GB/T 15834 标点规则 + 会议文件格式规范\nAI 模型：Qwen/Qwen2.5-7B-Instruct（双 Key 容灾）\n本地服务：${svc}\n\n内置 13 类文字规则 + 9 类格式检查。\n新增：面板点选自动改正、仅高亮校对模式。`);
 }
 
 /* ---------------------- Ribbon 回调：同步 + 接 control + 必须 return true ---------------------- */
@@ -461,6 +572,7 @@ function dispatchAsync(fn) {
   catch (e) { log('派发失败', e && e.message); }
 }
 function OnCheckAll(control) { dispatchAsync(checkAllAsync); return true; }
+function OnCheckHighlight(control) { dispatchAsync(checkHighlightAsync); return true; }
 function OnCheckAI(control) { dispatchAsync(checkAIAsync); return true; }
 function OnClearMarks(control) {
   dispatchAsync(function () {
@@ -502,12 +614,14 @@ function OnAddinLoad(ribbonUI) {
   log('加载项已载入');
   try { if (ribbonUI) wps.ribbonUI = ribbonUI; } catch (e) {}
   try { registerSelectionListener(); } catch (e) {}
+  try { startCommandPolling(); } catch (e) { log('命令轮询启动失败', e.message); }
   return true;
 }
 
 try { OnAddinLoad(); } catch (e) { log(e.message); }
 
 window.OnCheckAll = OnCheckAll;
+window.OnCheckHighlight = OnCheckHighlight;
 window.OnCheckAI = OnCheckAI;
 window.OnClearMarks = OnClearMarks;
 window.OnTogglePane = OnTogglePane;
@@ -517,4 +631,4 @@ window.OnAddinLoad = OnAddinLoad;
 window.onTaskPaneReady = onTaskPaneReady;
 
 // 供 Node harness 直接 await 异步实现（不影响 WPS 回调签名）
-window.__async = { checkAllAsync, checkAIAsync, aboutAsync };
+window.__async = { checkAllAsync, checkHighlightAsync, checkAIAsync, aboutAsync, applyFixes, handleFixCommand };

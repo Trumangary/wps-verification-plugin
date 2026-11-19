@@ -88,6 +88,7 @@ function makeXHR() {
         ] };
       } else if (url.indexOf('/api/ai') >= 0) obj = { ok: true, enabled: true, suggestions: [], note: 'OK' };
       else if (url.indexOf('/api/set-result') >= 0) obj = { ok: true, seq: 1 };
+      else if (url.indexOf('/api/command') >= 0) obj = { ok: true, commands: [] };
       else if (url.indexOf('/api/ai/status') >= 0) obj = { ok: true, progress: { active: false, percent: 100, note: '完成' } };
       else obj = { ok: false };
       this.status = 200;
@@ -108,6 +109,8 @@ const sandbox = {
   confirm: () => confirmResult,
   setTimeout: (fn) => { fn(); return 0; },
   clearTimeout: () => {},
+  setInterval: () => 1,
+  clearInterval: () => {},
   document: { querySelectorAll: () => [] },
 };
 sandbox.window = sandbox;
@@ -118,7 +121,7 @@ vm.runInContext(MAIN, sandbox);
 // ---- 断言 ----
 (async () => {
   // 1. 全局回调已导出
-  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
     assert.strictEqual(typeof sandbox[fn], 'function', `缺少 ${fn}`);
   }
   console.log('PASS 1: ribbon 回调全部导出');
@@ -128,21 +131,21 @@ vm.runInContext(MAIN, sandbox);
   console.log('PASS 2: 选区变化监听已注册');
 
   // 2b. ribbon 回调不得声明为 async（WPS 2019 arguments error 防护，静态检查源码）
-  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnClearMarks', 'OnTogglePane']) {
+  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnClearMarks', 'OnTogglePane']) {
     const re = new RegExp('async\\s+function\\s+' + fn + '\\b');
     assert.ok(!re.test(MAIN), `${fn} 被声明为 async，会触发 WPS arguments error`);
   }
   console.log('PASS 2b: ribbon 回调均为同步、非 async');
 
   // 2c. 回调不得直接调用异步实现（必须经 setTimeout 派移出调用栈）
-  const cbBodies = ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnTogglePane', 'OnClearMarks']
+  const cbBodies = ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnAbout', 'OnTogglePane', 'OnClearMarks']
     .map(fn => { const m = MAIN.match(new RegExp('function\\s+' + fn + '\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)\\n\\}')); return m ? m[1] : ''; });
   assert.ok(cbBodies.every(b => b.indexOf('dispatchAsync') >= 0), '回调未通过 dispatchAsync 派发');
   assert.ok(!/fetch\s*\(|AbortController/.test(MAIN), 'main.js 仍在使用 fetch/AbortController');
   console.log('PASS 2c: 回调经 dispatchAsync 派发，且不再使用 fetch/AbortController');
 
   // 2d. WPS 2019 ribbon 硬约束：onAction 必须接收 control 且同步 return true
-  for (const fn of ['OnCheckAll', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
+  for (const fn of ['OnCheckAll', 'OnCheckHighlight', 'OnCheckAI', 'OnCheckFormat', 'OnClearMarks', 'OnTogglePane', 'OnAbout']) {
     const re = new RegExp('function\\s+' + fn + '\\s*\\(\\s*control\\s*\\)[\\s\\S]*?\\n\\}');
     const m = MAIN.match(re);
     assert.ok(m, `${fn} 未接收 control 参数`);
@@ -186,5 +189,27 @@ vm.runInContext(MAIN, sandbox);
   assert.ok(alertMsg.includes('格式规范检查完成'), '格式检查提示异常: ' + alertMsg);
   console.log('PASS 8: 格式规范检查回调正常');
 
-  console.log('\n全部 8 项断言通过。');
+  // 9. 仅高亮校对：不添加任何批注，但仍高亮并推送结果
+  await sandbox.__async.checkHighlightAsync();
+  assert.strictEqual(comments.length, 0, '仅高亮模式不应添加批注');
+  assert.ok(highlights.length > 0, '仅高亮模式应保留高亮');
+  assert.ok(alertMsg.includes('仅高亮校对完成'), '仅高亮提示异常: ' + alertMsg);
+  console.log('PASS 9: 仅高亮校对 — 高亮 ' + highlights.length + ' 处、批注 0 条');
+
+  // 10. 面板点选自动改正：applyFixes 按索引执行替换
+  await sandbox.__async.checkAllAsync();
+  const fixRes = sandbox.__async.applyFixes([0]);
+  assert.strictEqual(fixRes.ok, 1, '应成功改正 1 处，实际 ' + JSON.stringify(fixRes));
+  assert.strictEqual(fixRes.done.length, 1, 'done 应有 1 项');
+  assert.strictEqual(Number(fixRes.done[0]), 0, 'done[0] 应为索引 0');
+  console.log('PASS 10: 点选自动改正成功 ' + fixRes.ok + ' 处');
+
+  // 11. 命令处理：handleFixCommand 执行后刷新面板、移除已改正项
+  await sandbox.__async.checkAllAsync();
+  sandbox.__async.handleFixCommand({ action: 'fix', indices: [1] });
+  const lastPost = posted.filter(p => p[0] && p[0].type === 'PROOFREAD_RESULT').pop();
+  assert.ok(lastPost && lastPost[0].payload.stats && lastPost[0].payload.stats.fixed, '改正后应推送 fixed 标记');
+  console.log('PASS 11: 修正命令处理后结果面板已刷新');
+
+  console.log('\n全部 11 项断言通过。');
 })().catch(e => { console.error('FAIL:', e.message); process.exit(1); });

@@ -10,6 +10,12 @@
                   image="icons/check.png"
                   onAction="OnCheckAll"
                   supertip="校对全文标点、格式与错别字并显示高亮"/>
+          <button id="btnCheckHighlight"
+                  label="仅高亮校对"
+                  size="large"
+                  image="icons/check.png"
+                  onAction="OnCheckHighlight"
+                  supertip="只高亮问题字段、不添加批注，右侧面板同步显示问题详情"/>
           <button id="btnCheckAI"
                   label="AI语义校对"
                   size="large"
