@@ -2,7 +2,7 @@
  * format-check.js —— 会议文件格式规范检查（WPS jsapi 端）
  * 依据用户提供的格式要求：
  *   标题：2号方正小标宋，固定行距32磅，居中
- *   正文：与标题空一行，3号仿宋，1.5倍行距，每页22行
+ *   正文：与标题空一行，3号仿宋，固定行距28-32磅
  *   一级标题：一、二、三……，3号黑体
  *   二级及以下：（一）/1、/(1)，3号楷体
  *   页码：页脚居中 "-1-"
@@ -18,8 +18,9 @@
   var FONT_SIZE_2 = 22;   // 2号
   var FONT_SIZE_3 = 16;   // 3号
   var ALIGN_CENTER = 1;   // wdAlignParagraphCenter
-  var LINE_1PT5 = 1;      // wdLineSpace1pt5
   var LINE_EXACTLY = 4;   // wdLineSpaceExactly
+  var BODY_LINE_MIN = 28; // 正文固定行距下限（磅）
+  var BODY_LINE_MAX = 32; // 正文固定行距上限（磅）
 
   function issue(code, severity, message, paraIndex, start, end, detail) {
     return {
@@ -171,23 +172,16 @@
           body.index, body.start, Math.min(body.start + body.clean.length, body.end),
           '实际字号：' + body.size + '磅'));
     }
+    // 正文行距：固定值 28-32 磅之间均可
     if (body.lineRule >= 0) {
-      addIfKnown(issues, body.lineRule === LINE_1PT5,
-        issue('FMT_BODY_SPACING', 'error', '正文行间距应为1.5倍行距',
+      var okSpacing = body.lineRule === LINE_EXACTLY &&
+        body.lineSpacing >= BODY_LINE_MIN && body.lineSpacing <= BODY_LINE_MAX;
+      addIfKnown(issues, okSpacing,
+        issue('FMT_BODY_SPACING', 'error', '正文行间距应为固定值28-32磅',
           body.index, body.start, Math.min(body.start + body.clean.length, body.end),
-          '实际行距规则：' + body.lineRule));
+          '实际：规则' + body.lineRule + '，值' + body.lineSpacing + '磅'));
     }
-
-    // 每页22行（若 PageSetup 可读）
-    try {
-      var doc = global.__formatDoc;
-      var lines = doc && doc.PageSetup && doc.PageSetup.LinesPage;
-      if (lines && Number(lines) > 0) {
-        addIfKnown(issues, Number(lines) === 22,
-          issue('FMT_LINES_PER_PAGE', 'warning', '每页应为22行字',
-            null, 0, 0, '实际每页行数：' + lines));
-      }
-    } catch (e) {}
+    // 已按要求取消“每页22行字”检查项。
   }
 
   function checkHeadings(paras, issues) {

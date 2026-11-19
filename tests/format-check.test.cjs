@@ -46,16 +46,17 @@ console.log('PASS 1: 模块导出 checkDocumentFormat');
 let paras = [
   para({ text: '关于召开政府常务会议的通知\r', font: '方正小标宋简体', size: 22, align: 1, lineRule: 4, lineSpacing: 32 }),
   para({ text: '\r', font: '仿宋', size: 16, align: 3, lineRule: 1 }),
-  para({ text: '各有关单位：\r', font: '仿宋', size: 16, lineRule: 1 }),
-  para({ text: '一、总体要求\r', font: '黑体', size: 16, lineRule: 1 }),
-  para({ text: '（一）加强领导\r', font: '楷体', size: 16, lineRule: 1 }),
-  para({ text: '1、明确任务\r', font: '楷体', size: 16, lineRule: 1 }),
-  para({ text: '武强县人民政府\r', font: '仿宋', size: 16, lineRule: 1 }),
-  para({ text: '2026年11月19日\r', font: '仿宋', size: 16, lineRule: 1 }),
+  para({ text: '各有关单位：\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '一、总体要求\r', font: '黑体', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '（一）加强领导\r', font: '楷体', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '1、明确任务\r', font: '楷体', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '武强县人民政府\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
+  para({ text: '2026年11月19日\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
 ];
-let issues = check(makeDoc(paras, '- 1 -', 22));
+let issues = check(makeDoc(paras, '- 1 -', 30)); // 每页行数设为30，验证已取消该检查
 assert.strictEqual(issues.length, 0, '合规文档不应有问题，实际：' + issues.map(x => x.code).join(','));
-console.log('PASS 2: 合规文档零告警');
+assert.ok(!issues.some(x => x.code === 'FMT_LINES_PER_PAGE'), '每页行数检查应已取消');
+console.log('PASS 2: 合规文档零告警（每页30行也不报，22行检查已取消）');
 
 // 场景2：标题字体字号对齐行距错误 + 缺空行
 paras = [
@@ -76,7 +77,7 @@ console.log('PASS 3: 标题/正文/页码错误均能检出（共 ' + codes.leng
 paras = [
   para({ text: '通知\r', font: '方正小标宋', size: 22, align: 1, lineRule: 4, lineSpacing: 32 }),
   para({ text: '\r', font: '仿宋', size: 16 }),
-  para({ text: '正文内容\r', font: '仿宋', size: 16, lineRule: 1 }),
+  para({ text: '正文内容\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
   para({ text: '一、任务\r', font: '仿宋', size: 16, lineRule: 1 }),
   para({ text: '（一）子任务\r', font: '黑体', size: 16, lineRule: 1 }),
   para({ text: '武强县人民政府\r', font: '仿宋', size: 16, lineRule: 1 }),
@@ -92,7 +93,7 @@ console.log('PASS 4: 一级/二级标题字体检查正常');
 paras = [
   para({ text: '通知\r', font: '方正小标宋', size: 22, align: 1, lineRule: 4, lineSpacing: 32 }),
   para({ text: '\r', font: '仿宋', size: 16 }),
-  para({ text: '附件：1.工作方案\r', font: '仿宋', size: 16, lineRule: 1 }),
+  para({ text: '附件：1.工作方案\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
   para({ text: '武强县人民政府\r', font: '仿宋', size: 16, lineRule: 1 }),
   para({ text: '2026年11月19日\r', font: '仿宋', size: 16, lineRule: 1 }),
   para({ text: '附件1\r', font: '宋体', size: 14, indent: 200 }),
@@ -108,11 +109,31 @@ console.log('PASS 5: 附件字体/字号/顶格检查正常');
 paras = [
   para({ text: '通知\r', font: '方正小标宋', size: 22, align: 1, lineRule: 4, lineSpacing: 32 }),
   para({ text: '\r', font: '仿宋', size: 16 }),
-  para({ text: '正文内容\r', font: '仿宋', size: 16, lineRule: 1 }),
+  para({ text: '正文内容\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
 ];
 issues = check(makeDoc(paras, '-1-', 22));
 const c5 = issues.map(x => x.code);
 assert.ok(c5.includes('FMT_SIGNATURE'), '落款缺失未检出');
 console.log('PASS 6: 落款缺失检查正常');
 
-console.log('\n全部 6 项格式检查断言通过。');
+// 场景6：正文固定行距边界 —— 28/32 合规，27/33 及非固定行距报错；每页行数不影响
+function bodyOnly(lineRule, lineSpacing, linesPage) {
+  return [
+    para({ text: '通知\r', font: '方正小标宋', size: 22, align: 1, lineRule: 4, lineSpacing: 32 }),
+    para({ text: '\r', font: '仿宋', size: 16 }),
+    para({ text: '正文内容\r', font: '仿宋', size: 16, lineRule, lineSpacing }),
+    para({ text: '武强县人民政府\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
+    para({ text: '2026年11月19日\r', font: '仿宋', size: 16, lineRule: 4, lineSpacing: 30 }),
+  ];
+}
+function hasBodySpacing(rule, spacing, lp) {
+  return check(makeDoc(bodyOnly(rule, spacing), '-1-', lp)).some(x => x.code === 'FMT_BODY_SPACING');
+}
+assert.strictEqual(hasBodySpacing(4, 28, 22), false, '固定行距28应合规');
+assert.strictEqual(hasBodySpacing(4, 32, 30), false, '固定行距32应合规');
+assert.strictEqual(hasBodySpacing(4, 27, 22), true, '固定行距27应报错');
+assert.strictEqual(hasBodySpacing(4, 33, 22), true, '固定行距33应报错');
+assert.strictEqual(hasBodySpacing(1, 30, 22), true, '1.5倍行距应报错（须固定值）');
+console.log('PASS 7: 正文固定行距28-32合规，越界/非固定值报错；每页行数不影响');
+
+console.log('\n全部 7 项格式检查断言通过。');
