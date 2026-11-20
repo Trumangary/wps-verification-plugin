@@ -1,11 +1,12 @@
 {
   "name": "wps-proofreader",
-  "version": "1.5.4",
+  "version": "1.6.0",
   "private": true,
   "description": "WPS 2019 文字标点与错别字校验插件 - 本地规则引擎 + 云端 AI 补位",
   "scripts": {
     "start": "node local-service/server.js",
-    "test": "node --test tests/*.test.js && node tests/format-check.test.cjs && node tests/ignored.test.cjs && node tests/addon-harness.cjs"
+    "test": "node --test tests/*.test.js && node tests/format-check.test.cjs && node tests/ignored.test.cjs && node tests/addon-harness.cjs && node tests/vbs.test.cjs && node tests/portable.test.cjs",
+    "package": "node deploy/package.js"
   },
   "dependencies": {
     "jszip": "3.10.2",

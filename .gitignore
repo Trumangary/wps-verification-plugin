@@ -2,6 +2,7 @@
 node_modules/
 addon/node_modules/
 _proof/
+dist/
 *.log
 *.tmp
 local-service/host.lock
