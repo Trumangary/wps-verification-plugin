@@ -22,7 +22,7 @@ const rules = require('./rules');
 const { checkAI, FIXED_MODEL } = require('./ai');
 
 const ADDON_PUBLIC = path.join(__dirname, '..', 'addon', 'public');
-const SERVICE_VERSION = '1.5.3';
+const SERVICE_VERSION = '1.5.4';
 
 /* ---------------- 日志落盘（服务全程无窗口后台运行） ----------------
  * 控制台不可见时，状态与 AI 进度写入 local-service/service.log；

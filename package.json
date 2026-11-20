@@ -1,6 +1,6 @@
 {
   "name": "wps-proofreader",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "private": true,
   "description": "WPS 2019 文字标点与错别字校验插件 - 本地规则引擎 + 云端 AI 补位",
   "scripts": {

@@ -22,6 +22,7 @@
 
 - **单例复用**：加载项启动先 `/ping`，端口占用即视为服务存活，直接复用；否则由宿主自动拉起。
 - **加载项加载机制（实测结论）**：WPS 2019 的 jsapi 加载项只能通过 `oem.ini → [Server] JSPluginsServer` 指向的 **HTTP 地址**加载，加载项清单与 `ribbon.xml` 均由本地服务 36666 托管；`file:///` 本地目录两种节点写法均无效（已实测）。因此服务必须先于 Word 就绪、且常驻 —— 这是「选项卡消失」问题的唯一根因。
+- **开机自启实现**（v1.5.4）：Startup 目录脚本 `wps-proofreader-host.vbs` 与 HKCU Run 键双路冗余，均以隐藏窗口方式启动宿主（无窗口、无闪窗）；脚本首行 `On Error Resume Next`，任何异常都静默，不在开机时弹窗。单实例改用**本地端口 36665 占位**判定，不再依赖 PID 文件——Windows 会复用 PID，残留锁曾使宿主启动后立即静默退出。
 - **常驻后台**（v1.5.2，重要）：宿主 `local-service/host.js` 常驻无窗口，**始终保证本地服务在线**。原因：加载项清单（`jsplugins.xml` / `ribbon.xml`）由该服务托管，必须在 Word 创建文档窗口前就可访问；服务若随 Word 退出，下次打开 Word 会出现「选项卡时有时无」（v1.5.0/v1.5.1 的真实缺陷）。如需恢复「随 Word 关闭而退出」，把 `config.json` 的 `lifecycle.exitWithWord` 设为 `true`（此时失效 1 分钟强制结束）。
 - **全程无窗口**（v1.5.1）：服务以 `CREATE_NO_WINDOW` 方式在后台静默运行，**不显示任何 CMD 窗口**；运行状态与 AI 进度写入 `local-service/service.log`，需要查看时双击 `查看后台状态.cmd`（只读窗口，关闭不影响服务）。
 - **默认离线**：规则引擎默认开启、不联网；AI 校对需显式点击且配置密钥后才触发。
@@ -172,10 +173,11 @@ node tests/install-check.js       # 安装幂等性/共存验证
 | 现象 | 原因与处理 |
 |---|---|
 | **按钮图标显示为「?」占位符**（本机已遇） | WPS 2019 的 `getImage` 返回值会被当作**相对加载项根 URL 的路径**拼接请求，不支持绝对 URL / file URI / base64 data URI：实测绝对 URL `http://127.0.0.1:36666/icons/ai.png` 产生畸形请求 `GET /http://127.0.0.1:36666/icons/ai.png`（404 → 占位图），base64 则完全不请求。修复：`GetImage` 只返回纯相对路径（`icons/check.png`），且不带查询串。服务日志（`[req] GET ...`）可直接判定 WPS 实际请求了什么。 |
-| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.5.2`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
+| **点按钮弹 `Error: arguments error at <anonymous>:1:79`**（本机已遇） | WPS 2019 ribbon `onAction` 有三条硬约束：① 必须接收 `control` 参数；② 必须同步 `return true`（官方社区明确：不返回 true 就报错）；③ 调用栈内不得出现 async/Promise/fetch。已全部满足：同步壳接 `control` 并返回 true → `setTimeout` 派发 → 内部仅用 `XMLHttpRequest`。静态资源加 `Cache-Control: no-store`，入口脚本/taskpane URL 加版本号参数（当前 `?v=1.5.4`）强制破缓存。若仍弹窗，说明 WPS 未完全退出或加载了缓存脚本，请彻底杀掉 wps.exe 后重新双击 `一键启动.cmd`。 |
 | **全文校对提示检出 N 处但结果面板仍为 0**（本机已遇） | 任务窗格 `postMessage` 在 WPS 2019 中可能不可达。已增加服务端兜底通道：`/api/set-result` + `/api/last-result`，窗格每 1.5 秒轮询；同时窗格就绪后主动回呼补发。 |
 | **高亮提示“因位置漂移未标记”**（本机已遇） | `Content.Text` 下标与 `Range` 位置口径不一致。已改为按「原文 + 前后文锚点」在文档中分段扫描定位，不再只依赖 ±2 位偏移。 |
 | **改了代码但点击按钮仍是旧行为** | 服务缓存了旧代码。关闭 Word（服务随之自动退出）后重新打开，宿主自动拉起新代码；或结束占用 36666 的 node 进程，宿主 1 秒内重新拉起。 |
+| **开机弹出「Windows Script Host：未结束的字符串常量」**（v1.5.4 已修复） | 自启 VBS 生成时多写了一个引号（四个应为三个），VB 字符串未闭合。修复：重新运行 `一键启动.cmd` 或 `静默启动.vbs`，会重写 Startup 脚本与项目内脚本；新版另加 `On Error Resume Next`，即便再出错也只静默失败、不弹窗。若弹窗仍在，删除 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\wps-proofreader-host.vbs` 后重新启动一次。 |
 | **打开 Word 看不到「校对助手」选项卡**（本机反复遇到，已定论） | 两个必要条件缺一不可：**① 本地服务必须先于 Word 运行**——实测 WPS 2019 只认 `http(s)` 加载项，`file:///` 目录写法（`jspluginonline` 与 `jsplugin` 两种节点均试过）一律不加载，因此「把插件放进 Word 启动目录」这条路不通，只能靠服务常驻；**② 注册文件不能被改坏**——WPS 每次启动会把拉到的清单回写到 `%APPDATA%\kingsoft\wps\jsaddons\jsplugins.xml` 并优先读它，该文件缺条目或指向 `file://` 时选项卡永久消失（本机曾因实验被覆盖，v1.5.3 起宿主启动即自愈该文件）。排查顺序：双击 `查看后台状态.cmd` 看「本地服务/常驻宿主/开机自启」三行 → 未运行则双击 `静默启动.vbs` → **重开 Word**。首次部署后必须重启一次 WPS。 |
 | **想确认后台服务/AI 是否在跑（v1.5.1 起不再有 CMD 窗口）** | 服务已改为全程静默后台运行，**不显示任何控制台窗口**，属正常。查看状态：双击 `查看后台状态.cmd`，实时显示端口监听状态与 `service.log` 尾部（含 `[ai] 进度 xx%` 行）。若端口未监听：打开 Word 会自动拉起；仍不行则双击 `静默启动.vbs` 手动拉起宿主。 |
 | **双击 `.cmd` 中文乱码 / 窗口一闪而过**（本机已遇） | UTF-8+LF 写的批处理须用 **GBK+CRLF**（`chcp 936`），且标签须在顶层、不用括号块+延迟展开。已修复。 |

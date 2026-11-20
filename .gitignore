@@ -8,6 +8,9 @@ local-service/host.lock
 
 # 注册脚本生成的本机快捷启动脚本（含绝对路径，不入库）
 deploy/run-host-hidden.vbs
+# 自启注册状态（含本机路径与时间，仅本地）
+local-service/autostart.txt
+local-service/register.log
 
 # 真实 API 密钥（仅本地保留，仓库只提交 config.example.json）
 local-service/config.json

@@ -26,16 +26,21 @@ const LOG = path.join(__dirname, 'host.log');
 const LOCK = path.join(__dirname, 'host.lock');
 const PORT = 36666;
 
-/* ---------------- 单实例锁 ---------------- */
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return false; }
+/* ---------------- 单实例锁 ----------------
+ * 用本地端口占位，而不是 PID 文件：Windows 的 PID 会被回收复用，
+ * 残留锁一旦撞上复用的 PID，宿主会误判「已有实例」并静默退出（v1.5.3 之前实测到过）。
+ * host.lock 仅作展示用途（PID，供「查看后台状态.cmd」读取）。
+ */
+const LOCK_PORT = 36665;
+let lockSrv = null;
+
+function acquireLock() {
+  return new Promise((resolve) => {
+    const srv = require('net').createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(LOCK_PORT, '127.0.0.1', () => { lockSrv = srv; resolve(true); });
+  });
 }
-if (fs.existsSync(LOCK)) {
-  const old = parseInt(fs.readFileSync(LOCK, 'utf8'), 10);
-  if (old && pidAlive(old)) process.exit(0); // 已有宿主在运行
-}
-fs.writeFileSync(LOCK, String(process.pid));
-process.on('exit', () => { try { fs.unlinkSync(LOCK); } catch (e) {} });
 
 function log(msg) {
   try {
@@ -184,8 +189,15 @@ async function tick() {
   }
 }
 
-log(`宿主已启动（${EXIT_WITH_WORD ? '随 Word 启停' : '常驻：保持服务在线'}）`);
-ensureRegistration(); // 每次启动先自愈注册文件，避免 WPS 读到损坏的清单
-setInterval(tick, 1000);
-setInterval(ensureRegistration, 5 * 60 * 1000); // 周期性自愈（开销极小）
-tick();
+(async () => {
+  const ok = await acquireLock();
+  if (!ok) process.exit(0); // 已有宿主在运行（端口被占）
+  try { fs.writeFileSync(LOCK, String(process.pid)); } catch (e) { /* 锁文件仅用于展示 */ }
+  process.on('exit', () => { try { fs.unlinkSync(LOCK); } catch (e) {} });
+
+  log(`宿主已启动（${EXIT_WITH_WORD ? '随 Word 启停' : '常驻：保持服务在线'}，PID ${process.pid}）`);
+  ensureRegistration(); // 每次启动先自愈注册文件，避免 WPS 读到损坏的清单
+  setInterval(tick, 1000);
+  setInterval(ensureRegistration, 5 * 60 * 1000); // 周期性自愈（开销极小）
+  tick();
+})();
